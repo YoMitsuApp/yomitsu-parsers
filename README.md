@@ -1,6 +1,6 @@
-# komitsu-parsers
+# yomitsu-parsers
 
-Decoupled OTA hot-updatable source definitions (`sources_bundle.json`) and live health telemetry for **YoMiTsu / KoMitsu v3.0**.
+Decoupled OTA hot-updatable source definitions (`sources_bundle.json`) and live health telemetry for **YoMiTsu v3.0**.
 
 - **Generated:** `2026-12-25T13:31:54.893847+00:00`
 - **Total Sources:** **243**

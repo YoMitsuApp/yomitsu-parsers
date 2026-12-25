@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-YoMiTsu / KoMitsu v3.0 Source Re-Inspection, Repair & OTA Bundle Generator.
+YoMiTsu v3.0 Source Re-Inspection, Repair & OTA Bundle Generator.
 
 Audits all sources extracted from the Flutter registry, probes primary domains
 and mirror failover candidates concurrently with standard browser headers,
 classifies each source into its strict media world, attaches standardized
 semantic detail / accordion-AJAX TOC / reader / video extraction schemas, and
 writes:
-  - sources_bundle.json   (OTA hot-updatable bundle for komitsu_core & Flutter)
+  - sources_bundle.json   (OTA hot-updatable bundle for yomitsu_core & Flutter)
   - health_report.json    (summary telemetry & failure diagnostics)
   - README.md             (human-readable status table)
 """
@@ -493,7 +493,7 @@ def main() -> None:
     inv_path = pathlib.Path(
         "/home/avanonex/.gemini/antigravity/brain/7faad352-b431-4f5e-94cd-79696625f84f/scratch/sources_inventory.json"
     )
-    out_dir = pathlib.Path("/home/avanonex/Downloads/nm/komitsu-parsers")
+    out_dir = pathlib.Path("/home/avanonex/Downloads/nm/yomitsu-parsers")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     sources = json.loads(inv_path.read_text(encoding="utf-8"))
@@ -555,11 +555,11 @@ def main() -> None:
         json.dumps(health, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
-    # Generate concise README.md for komitsu-parsers
+    # Generate concise README.md for yomitsu-parsers
     lines = [
-        "# komitsu-parsers",
+        "# yomitsu-parsers",
         "",
-        "Decoupled OTA hot-updatable source definitions (`sources_bundle.json`) and live health telemetry for **YoMiTsu / KoMitsu v3.0**.",
+        "Decoupled OTA hot-updatable source definitions (`sources_bundle.json`) and live health telemetry for **YoMiTsu v3.0**.",
         "",
         f"- **Generated:** `{now_iso}`",
         f"- **Total Sources:** **{len(results)}**",
