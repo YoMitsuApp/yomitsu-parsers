@@ -1,0 +1,424 @@
+{
+  "generated_at": "2026-12-25T13:31:54.893847+00:00",
+  "elapsed_seconds": 20.4,
+  "summary": {
+    "live": 148,
+    "slow": 40,
+    "challenge": 32,
+    "offline": 23,
+    "content_visible": 153,
+    "repaired_via_mirror": 11,
+    "by_world": {
+      "anime": 3,
+      "anime_18plus": 51,
+      "comic_18plus": 36,
+      "comic_general": 87,
+      "donghua": 14,
+      "drama": 17,
+      "novel": 29,
+      "video": 6
+    }
+  },
+  "repaired": [
+    {
+      "id": "hentaihaven",
+      "world": "anime_18plus",
+      "active": "https://hentaihaven.red/",
+      "note": "Repaired via mirror #2: https://hentaihaven.red/"
+    },
+    {
+      "id": "hentairead",
+      "world": "comic_18plus",
+      "active": "https://hentairead.org/",
+      "note": "Repaired via mirror #2: https://hentairead.org/"
+    },
+    {
+      "id": "aquamanga",
+      "world": "comic_general",
+      "active": "https://manhuahot.com/",
+      "note": "Repaired via mirror #2: https://manhuahot.com/"
+    },
+    {
+      "id": "baozimanhua",
+      "world": "comic_general",
+      "active": "https://www.twmanga.com/",
+      "note": "Repaired via mirror #2: https://www.twmanga.com/"
+    },
+    {
+      "id": "klz9",
+      "world": "comic_general",
+      "active": "https://jestful.net/",
+      "note": "Repaired via mirror #3: https://jestful.net/"
+    },
+    {
+      "id": "mangaberri",
+      "world": "comic_general",
+      "active": "https://mangalegend.com/",
+      "note": "Repaired via mirror #2: https://mangalegend.com/"
+    },
+    {
+      "id": "mangamikan",
+      "world": "comic_general",
+      "active": "https://readmanhwas.com/",
+      "note": "Repaired via mirror #2: https://readmanhwas.com/"
+    },
+    {
+      "id": "manganato_hub",
+      "world": "comic_general",
+      "active": "https://www.nelomanga.net/",
+      "note": "Repaired via mirror #2: https://www.nelomanga.net/"
+    },
+    {
+      "id": "rawotaku",
+      "world": "comic_general",
+      "active": "https://jmanga.org/",
+      "note": "Repaired via mirror #2: https://jmanga.org/"
+    },
+    {
+      "id": "asianload",
+      "world": "drama",
+      "active": "https://asianc.id/",
+      "note": "Repaired via mirror #3: https://asianc.id/"
+    },
+    {
+      "id": "kisskh",
+      "world": "drama",
+      "active": "https://kisskh.co/",
+      "note": "Repaired via mirror #2: https://kisskh.co/"
+    }
+  ],
+  "challenge_sources": [
+    {
+      "id": "hahomoe",
+      "world": "anime_18plus",
+      "url": "https://haho.moe/anime?page={p}",
+      "http": 403
+    },
+    {
+      "id": "hanime1",
+      "world": "anime_18plus",
+      "url": "https://hanime1.me/search?page={p}",
+      "http": 403
+    },
+    {
+      "id": "hentaifreak",
+      "world": "anime_18plus",
+      "url": "https://hentaifreak.org/",
+      "http": 403
+    },
+    {
+      "id": "hentaimama",
+      "world": "anime_18plus",
+      "url": "https://hentaimama.io/episodes/page/{p}/",
+      "http": 200
+    },
+    {
+      "id": "18comic",
+      "world": "comic_18plus",
+      "url": "https://18comic.vip/albums?page={p}",
+      "http": 403
+    },
+    {
+      "id": "akumamoe",
+      "world": "comic_18plus",
+      "url": "https://akuma.moe/?page={p}",
+      "http": 403
+    },
+    {
+      "id": "doujiva",
+      "world": "comic_18plus",
+      "url": "https://doujiva.com/",
+      "http": 403
+    },
+    {
+      "id": "hentaihand",
+      "world": "comic_18plus",
+      "url": "https://hentaihand.com/en/comics?page={p}",
+      "http": 403
+    },
+    {
+      "id": "hentaihug",
+      "world": "comic_18plus",
+      "url": "https://hentaihug.com/",
+      "http": 403
+    },
+    {
+      "id": "hentainame",
+      "world": "comic_18plus",
+      "url": "https://hentai.name/",
+      "http": 403
+    },
+    {
+      "id": "myreadingmanga",
+      "world": "comic_18plus",
+      "url": "https://myreadingmanga.info/page/{p}/",
+      "http": 403
+    },
+    {
+      "id": "hachiraw",
+      "world": "comic_general",
+      "url": "https://hachiraw.net/",
+      "http": 403
+    },
+    {
+      "id": "likemanga",
+      "world": "comic_general",
+      "url": "https://likemanga.ink/?act=search&sort=update&page={p}",
+      "http": 403
+    },
+    {
+      "id": "mangabay",
+      "world": "comic_general",
+      "url": "https://novelkin.com/",
+      "http": 403
+    },
+    {
+      "id": "mangade",
+      "world": "comic_general",
+      "url": "https://mangade.com/",
+      "http": 403
+    },
+    {
+      "id": "mangadothub",
+      "world": "comic_general",
+      "url": "https://mangadot.net/",
+      "http": 403
+    },
+    {
+      "id": "mangaread",
+      "world": "comic_general",
+      "url": "https://www.mangaread.org/manga/page/{p}/?m_orderby=views",
+      "http": 200
+    },
+    {
+      "id": "mangastash",
+      "world": "comic_general",
+      "url": "https://mangastash.com/",
+      "http": 403
+    },
+    {
+      "id": "onisaga",
+      "world": "comic_general",
+      "url": "https://onisaga.com/",
+      "http": 403
+    },
+    {
+      "id": "reimanga",
+      "world": "comic_general",
+      "url": "https://reimanga.com/",
+      "http": 403
+    },
+    {
+      "id": "toonkotsu",
+      "world": "comic_general",
+      "url": "https://toonkotsu.com/",
+      "http": 403
+    },
+    {
+      "id": "vymanga",
+      "world": "comic_general",
+      "url": "https://vymanga.net/search?page={p}",
+      "http": 403
+    },
+    {
+      "id": "yaoiscan",
+      "world": "comic_general",
+      "url": "https://yaoiscan.com/",
+      "http": 403
+    },
+    {
+      "id": "animeloads",
+      "world": "drama",
+      "url": "https://www.anime-loads.org/asialive",
+      "http": 403
+    },
+    {
+      "id": "dramaday",
+      "world": "drama",
+      "url": "https://dramaday.me/",
+      "http": 403
+    },
+    {
+      "id": "dramahq",
+      "world": "drama",
+      "url": "https://dramahq.tv/",
+      "http": 403
+    },
+    {
+      "id": "goplay",
+      "world": "drama",
+      "url": "https://goplay.ml/",
+      "http": 404
+    },
+    {
+      "id": "meionovels",
+      "world": "novel",
+      "url": "https://meionovels.com/novel/page/{p}/",
+      "http": 403
+    },
+    {
+      "id": "royalroad",
+      "world": "novel",
+      "url": "https://www.royalroad.com/fictions/best-rated?page={p}",
+      "http": 403
+    },
+    {
+      "id": "sakuranovel",
+      "world": "novel",
+      "url": "https://sakuranovel.id/",
+      "http": 403
+    },
+    {
+      "id": "scribblehub",
+      "world": "novel",
+      "url": "https://www.scribblehub.com/series-ranking/?pg={p}",
+      "http": 403
+    },
+    {
+      "id": "buymeacoffee",
+      "world": "video",
+      "url": "https://buymeacoffee.com/explore",
+      "http": 403
+    }
+  ],
+  "offline_sources": [
+    {
+      "id": "eshentai",
+      "world": "anime_18plus",
+      "url": "https://eshentai.com/",
+      "diagnosis": "TimeoutError: The read operation timed out"
+    },
+    {
+      "id": "hentacc",
+      "world": "anime_18plus",
+      "url": "https://henta.cc/",
+      "diagnosis": "URLError: <urlopen error [Errno -5] No address associated with hostname>"
+    },
+    {
+      "id": "hentaidb_stream",
+      "world": "anime_18plus",
+      "url": "https://hentaidb.net/",
+      "diagnosis": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismat"
+    },
+    {
+      "id": "hentaverse",
+      "world": "anime_18plus",
+      "url": "https://hentaverse.net/",
+      "diagnosis": "URLError: <urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "id": "oppaira",
+      "world": "anime_18plus",
+      "url": "https://oppaira.com/",
+      "diagnosis": "URLError: <urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "id": "9hentai",
+      "world": "comic_18plus",
+      "url": "https://9hentai.to/",
+      "diagnosis": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get l"
+    },
+    {
+      "id": "hentaidb_comics",
+      "world": "comic_18plus",
+      "url": "https://hentaidb.com/",
+      "diagnosis": "URLError: <urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "id": "naisho",
+      "world": "comic_18plus",
+      "url": "https://naisho.to/",
+      "diagnosis": "URLError: <urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "id": "pururin",
+      "world": "comic_18plus",
+      "url": "https://pururin.to/browse?page={p}",
+      "diagnosis": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get l"
+    },
+    {
+      "id": "danke",
+      "world": "comic_general",
+      "url": "https://danke.moe/read/manga/",
+      "diagnosis": "HTTP 404"
+    },
+    {
+      "id": "godacomic",
+      "world": "comic_general",
+      "url": "https://godacomic.com/",
+      "diagnosis": "URLError: <urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "id": "hachirumi",
+      "world": "comic_general",
+      "url": "https://hachirumi.com/read/manga/",
+      "diagnosis": "HTTP 404"
+    },
+    {
+      "id": "kdtscans",
+      "world": "comic_general",
+      "url": "https://kdtscans.com/",
+      "diagnosis": "HTTP 401"
+    },
+    {
+      "id": "mangakawaii",
+      "world": "comic_general",
+      "url": "https://www.mangakawaii.io/",
+      "diagnosis": "HTTP 410"
+    },
+    {
+      "id": "omoi",
+      "world": "comic_general",
+      "url": "https://omoi.moe/",
+      "diagnosis": "URLError: <urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "id": "rakutenkobo",
+      "world": "comic_general",
+      "url": "https://www.kobo.com/us/en/ebooks/comics-graphic-novels",
+      "diagnosis": "HTTP 403"
+    },
+    {
+      "id": "rawsakura",
+      "world": "comic_general",
+      "url": "https://rawsakura.com/",
+      "diagnosis": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get l"
+    },
+    {
+      "id": "spoilerplus",
+      "world": "comic_general",
+      "url": "https://spoilerplus.net/",
+      "diagnosis": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get l"
+    },
+    {
+      "id": "webnex",
+      "world": "comic_general",
+      "url": "https://webnex.to/",
+      "diagnosis": "URLError: <urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "id": "donghuanation",
+      "world": "donghua",
+      "url": "https://donghuanation.com/",
+      "diagnosis": "URLError: <urlopen error timed out>"
+    },
+    {
+      "id": "lmanime",
+      "world": "donghua",
+      "url": "https://lmanime.com/anime/?page={p}&order=popular",
+      "diagnosis": "TimeoutError: The read operation timed out"
+    },
+    {
+      "id": "naruldonghua",
+      "world": "donghua",
+      "url": "https://naruldonghua.com/anime/?page={p}&order=popular",
+      "diagnosis": "HTTP 500"
+    },
+    {
+      "id": "readonlinefreebook",
+      "world": "novel",
+      "url": "https://readonlinefreebook.com/",
+      "diagnosis": "TimeoutError: The read operation timed out"
+    }
+  ]
+}

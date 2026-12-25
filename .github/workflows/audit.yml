@@ -1,0 +1,23 @@
+name: Source Health Audit
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate sources_bundle.json schema
+        run: |
+          python3 -c '
+          import json
+          b = json.load(open("sources_bundle.json"))
+          assert b["source_count"] == len(b["sources"])
+          print("Validated", b["source_count"], "sources:", b["summary"])
+          '
