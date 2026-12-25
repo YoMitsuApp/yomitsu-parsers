@@ -303,8 +303,17 @@ def main() -> None:
         src["is_adult"] = is_adult
 
     counts = Counter(s.get("telemetry", {}).get("status", "unknown") for s in bundle["sources"])
+    content_visible_count = sum(1 for s in bundle["sources"] if s.get("telemetry", {}).get("content_visible"))
+    repaired_via_mirror = sum(1 for s in bundle["sources"] if "mirror" in str(s.get("telemetry", {}).get("repair_note", "")).lower())
     bundle["source_count"] = len(bundle["sources"])
-    bundle["summary"] = dict(counts)
+    bundle["summary"] = {
+        "live": counts.get("live", 0),
+        "slow": counts.get("slow", 0),
+        "challenge": counts.get("challenge", 0),
+        "offline": counts.get("offline", 0),
+        "content_visible": content_visible_count,
+        "repaired_via_mirror": repaired_via_mirror,
+    }
     bundle_path.write_text(json.dumps(bundle, indent=2))
 
     report = {

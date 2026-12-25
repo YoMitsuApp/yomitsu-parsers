@@ -5,9 +5,11 @@
   "source_count": 243,
   "summary": {
     "live": 150,
-    "offline": 24,
+    "slow": 37,
     "challenge": 32,
-    "slow": 37
+    "offline": 24,
+    "content_visible": 153,
+    "repaired_via_mirror": 34
   },
   "sources": [
     {
