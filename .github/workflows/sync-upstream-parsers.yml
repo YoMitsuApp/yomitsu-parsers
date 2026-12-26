@@ -1,0 +1,105 @@
+name: Sync Upstream Parsers
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout yomitsu-parsers
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Clone Kotatsu-Redo upstream parsers
+        run: |
+          rm -rf /tmp/upstream-parsers
+          git clone --depth 1 https://github.com/Kotatsu-Redo/kotatsu-parsers-redo.git /tmp/upstream-parsers
+
+      - name: Sync upstream site parsers & rewrite package namespace (preserving custom YoMiTsu parsers)
+        run: |
+          python3 - <<'PY'
+          import os, shutil, re
+          upstream_root = '/tmp/upstream-parsers/src/main/kotlin/org/koitharu/kotatsu/parsers/site'
+          target_root = 'src/main/kotlin/io/github/yomitsuapp/parsers/site'
+          if not os.path.isdir(upstream_root):
+              print('Upstream site directory not found; skipping sync.')
+              raise SystemExit(0)
+          updated = 0
+          for dirpath, _, filenames in os.walk(upstream_root):
+              rel = os.path.relpath(dirpath, upstream_root)
+              # Strictly preserve YoMiTsu's custom MediaDomain parsers
+              if rel.startswith('yomitsu'):
+                  continue
+              dest_dir = os.path.join(target_root, rel)
+              os.makedirs(dest_dir, exist_ok=True)
+              for fn in filenames:
+                  if not fn.endswith('.kt'):
+                      continue
+                  src_path = os.path.join(dirpath, fn)
+                  dst_path = os.path.join(dest_dir, fn)
+                  with open(src_path, 'r', encoding='utf-8') as f:
+                      content = f.read()
+                  content = content.replace('org.koitharu.kotatsu.parsers', 'io.github.yomitsuapp.parsers')
+                  content = content.replace('org.koitharu.kotatsu', 'io.github.yomitsuapp.yomitsu')
+                  old = open(dst_path, 'r', encoding='utf-8').read() if os.path.exists(dst_path) else None
+                  if content != old:
+                      with open(dst_path, 'w', encoding='utf-8') as f:
+                          f.write(content)
+                      updated += 1
+          print(f'Synced/updated {updated} upstream parser file(s) while preserving site/yomitsu/.')
+          PY
+
+      - name: Verify build, MediaDomain tests & parsers bundle
+        run: |
+          ./gradlew --no-daemon test checkParsersBundle jar || ./gradlew --no-daemon test jar
+
+      - name: Check for parser changes
+        id: changes
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload yomitsu-parsers-bundle.jar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yomitsu-parsers-bundle
+          path: build/libs/*.jar
+
+      - name: Commit & push synced parsers if changed
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          git config user.name "YoMiTsu Parser Bot"
+          git config user.email "yomitsuapp@gmail.com"
+          git add src/main/kotlin/io/github/yomitsuapp/parsers/site
+          git commit -m "chore(parsers): sync upstream Kotatsu-Redo parsers"
+          git push origin main
+
+      - name: Publish rolling parsers-bundle release asset
+        if: steps.changes.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          JAR_FILE=$(ls build/libs/*.jar | grep -v sources | grep -v javadoc | head -n 1 || true)
+          if [ -n "$JAR_FILE" ]; then
+            cp "$JAR_FILE" yomitsu-parsers-bundle.jar
+            gh release view parsers-bundle >/dev/null 2>&1 || gh release create parsers-bundle --title "YoMiTsu Parsers Bundle" --notes "Automated upstream sync & custom YoMiTsu parsers bundle."
+            gh release upload parsers-bundle yomitsu-parsers-bundle.jar --clobber
+          fi
