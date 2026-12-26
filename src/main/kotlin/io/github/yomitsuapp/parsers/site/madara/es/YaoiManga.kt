@@ -1,0 +1,10 @@
+package io.github.yomitsuapp.parsers.site.madara.es
+
+import io.github.yomitsuapp.parsers.MangaLoaderContext
+import io.github.yomitsuapp.parsers.MangaSourceParser
+import io.github.yomitsuapp.parsers.model.MangaParserSource
+import io.github.yomitsuapp.parsers.site.madara.MadaraParser
+
+@MangaSourceParser("YAOIMANGA", "YaoiManga", "es")
+internal class YaoiManga(context: MangaLoaderContext) :
+	MadaraParser(context, MangaParserSource.YAOIMANGA, "yaoimanga.es", 42)
