@@ -1,14 +1,24 @@
-# YoMiTsu Parsers (`yomitsu-parsers`)
+# yomitsu-parsers (`io.github.yomitsuapp.parsers`)
 
-Unified native Kotlin parser library powering **YoMiTsu v4.0.0** across all 5 media panels (**Comics**, **Novels**, **Anime**, **Donghua**, and **Dramas**), based on GPL-3.0 upstream parsers with first-class `MediaDomain` classification.
+Unified pure-Kotlin parser library for **YoMiTsu** (Android, Linux & standalone JVM), combining 100% of upstream `kotatsu-parsers-redo` comic parsers with native YoMiTsu **Novel, Anime, Donghua, and Drama** parsers via `MediaDomain`.
 
-- **Main App:** https://github.com/YoMitsuApp/YoMiTsu
-- **Community Telegram:** https://t.me/+QL-ESawMITQ0M2I1
-- **License:** GPL-3.0 (`LICENSE`)
+## Supported Domains
+- **`MediaDomain.COMIC`:** 1,200+ upstream comic/manga/manhwa/manhua parsers (default).
+- **`MediaDomain.NOVEL`:** `SonicMTL`, `ONE NOVEL`, `WTR-Lab`, `NovelHall`, `Novgo`, `NovelBuddy`.
+- **`MediaDomain.DONGHUA`:** `AnimeXin`, `DonghuaStream`, `DonghuaWorld`, `LuciferDonghua`.
+- **`MediaDomain.ANIME`:** `AniList Anime`, `HiAnime`.
+- **`MediaDomain.DRAMA`:** `DramaCool`, `KissKH`, `AsianC`, `MyAsianTV`, `DramaHQ`.
 
-## Media Domains (`MediaDomain`)
-- **`COMIC`**: All 1,200+ upstream manga, manhwa, manhua, and comic sources default to `MediaDomain.COMIC`.
-- **`NOVEL`**: Native `TextChapters` parsers (`SonicMTL`, `ONE NOVEL`, `WTR-Lab`, `NovelHall`, `Novgo`, `NovelBuddy`, plus upstream `NovelPing`, `NovelArchive`, `We Tried TLS`).
-- **`ANIME`**: `AniList Anime` (GraphQL), `HiAnime`.
-- **`DONGHUA`**: `AnimeXin`, `DonghuaStream`, `DonghuaWorld` (JSON API), `LuciferDonghua`.
-- **`DRAMA`**: `DramaCool`, `KissKH`, `AsianC`, `MyAsianTV`, `DramaHQ`.
+## Build, Verify & Standalone JVM JAR
+```bash
+ANDROID_HOME=/path/to/Android/Sdk ./gradlew checkParsersApi checkParsersBundle jar \
+  test --tests "io.github.yomitsuapp.parsers.ParsersBundleTest" \
+       --tests "io.github.yomitsuapp.parsers.YoMiTsuMediaDomainTest" \
+  publishToMavenLocal
+```
+
+## Links & License
+- App: [YoMitsuApp/YoMiTsu](https://github.com/YoMitsuApp/YoMiTsu)
+- Creator: [OneShadowAK](https://oneshadowak.github.io)
+- Community: [YoMiTsu Telegram](https://t.me/+QL-ESawMITQ0M2I1)
+- Licensed under **GNU General Public License v3.0 (GPL-3.0)**.
