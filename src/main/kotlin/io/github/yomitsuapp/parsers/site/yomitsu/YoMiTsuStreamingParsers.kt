@@ -15,7 +15,6 @@ import io.github.yomitsuapp.parsers.model.MangaPage
 import io.github.yomitsuapp.parsers.model.MangaParserSource
 import io.github.yomitsuapp.parsers.model.MangaState
 import io.github.yomitsuapp.parsers.model.MangaTag
-import io.github.yomitsuapp.parsers.model.ParserMangaSource
 import io.github.yomitsuapp.parsers.model.RATING_UNKNOWN
 import io.github.yomitsuapp.parsers.model.SortOrder
 import io.github.yomitsuapp.parsers.util.attrAsAbsoluteUrlOrNull
@@ -28,13 +27,22 @@ import io.github.yomitsuapp.parsers.util.parseHtml
 import io.github.yomitsuapp.parsers.util.parseJson
 import io.github.yomitsuapp.parsers.util.src
 import io.github.yomitsuapp.parsers.util.toAbsoluteUrl
+import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
+import java.net.URLEncoder
+import java.util.Base64
 import java.util.EnumSet
 
 /**
- * Shared base parser for YoMiTsu Anime, Donghua, and Drama streaming portals.
- * Episode pages return direct `.m3u8`/`.mp4` or embed iframe URLs inside `MangaPage.url`.
+ * Shared modular parser base for YoMiTsu Anime, Donghua, and Drama streaming portals.
+ *
+ * Extracts:
+ * - Full series metadata (title, cover, synopsis, studios, genres, status, rating)
+ * - Deeply nested episode lists (`.eplister`, `.episodelist`, season tabs, `-episode-` anchors)
+ * - Unwrapped streaming servers (`iframe[src]`, `iframe[data-src]`, base64 `<option value="PGlmcmFtZ...">`
+ *   mirrors used by AnimeShinobi/Donghua WordPress themes, `<source src>`, JS `.m3u8`/`.mp4` streams)
+ * - Extracted download mirrors prefixed with `"dl:"` for the Watch screen Download Pill
  */
 internal abstract class YoMiTsuStreamingParserBase(
 	context: MangaLoaderContext,
@@ -50,9 +58,12 @@ internal abstract class YoMiTsuStreamingParserBase(
 
 	override val filterCapabilities = MangaListFilterCapabilities(isSearchSupported = true)
 
-	protected open val cardSelector: String = "article.bs, .listupd article, .film_list-wrap .flw-item, .switch-block li, .item"
-	protected open val episodeSelector: String = ".eplister ul li a, .episodelist li a, .all-episode a, ul.list-episode li a"
-	protected open val studioSelector: String = ".spe span:contains(Studio) a, .info-content .studio a, [itemprop=productionCompany]"
+	protected open val cardSelector: String =
+		"article.bs, .listupd article, .bs, .film_list-wrap .flw-item, .switch-block li, .slider-item, .slide-item, .item"
+	protected open val episodeSelector: String =
+		".eplister ul li a, .episodelist li a, .all-episode a, ul.list-episode li a, .episode-list a, .episodes a, .epcheck a, a[href*=\"-episode-\"], a[href*=\"/watch/\"]"
+	protected open val studioSelector: String =
+		".spe span:contains(Studio) a, .info-content .studio a, [itemprop=productionCompany]"
 	protected open val stateSelector: String = ".spe span:contains(Status), .status"
 	protected open val tagSelector: String = ".genxed a, .genre-info a, .genres a, .tags a"
 	protected open val descSelector: String = ".entry-content p, .desc, .synopsis, [itemprop=description]"
@@ -69,9 +80,9 @@ internal abstract class YoMiTsuStreamingParserBase(
 		return doc.select(cardSelector).mapNotNull { card ->
 			val link = card.selectFirst("a[href]") ?: return@mapNotNull null
 			val relUrl = link.attrAsRelativeUrl("href").nullIfEmpty() ?: return@mapNotNull null
-			if (!seen.add(relUrl)) return@mapNotNull null
+			if (relUrl == "/" || relUrl.startsWith("#") || !seen.add(relUrl)) return@mapNotNull null
 			val title = (
-				card.selectFirst(".tt, h2, h3, .film-name a, .title")?.text()
+				card.selectFirst(".tt, h2, h3, .film-name a, .title, .name")?.text()
 					?: link.attr("title").nullIfEmpty()
 					?: link.text()
 				).trim().nullIfEmpty() ?: return@mapNotNull null
@@ -143,11 +154,11 @@ internal abstract class YoMiTsuStreamingParserBase(
 				return@mapNotNull null
 			}
 			val lower = href.lowercase()
-			// Filter out social share links scraped accidentally on some WordPress themes.
-			if (listOf("facebook.com", "twitter.com", "x.com", "whatsapp", "t.me/share", "pinterest").any { lower.contains(it) }) {
+			if (SKIP_LINK_SUBSTRINGS.any { lower.contains(it) }) {
 				return@mapNotNull null
 			}
 			val text = (a.selectFirst(".epl-num, .epl-title")?.text() ?: a.text()).trim()
+				.replace(Regex("\\s+"), " ")
 				.nullIfEmpty() ?: return@mapNotNull null
 			href to text
 		}.reversed()
@@ -156,7 +167,7 @@ internal abstract class YoMiTsuStreamingParserBase(
 				?: (i + 1).toFloat()
 			MangaChapter(
 				id = generateUid(href),
-				title = text,
+				title = text.take(80),
 				number = num,
 				volume = 0,
 				url = href,
@@ -172,36 +183,95 @@ internal abstract class YoMiTsuStreamingParserBase(
 		val absUrl = chapter.url.toAbsoluteUrl(domain)
 		val doc = webClient.httpGet(absUrl).parseHtml()
 		val streams = linkedSetOf<String>()
-		doc.select("iframe[src], iframe[data-src]").forEach { frame ->
-			val src = frame.attrAsAbsoluteUrlOrNull("src")
-				?: frame.attrAsAbsoluteUrlOrNull("data-src")
-			if (src != null && src.startsWith("http")) streams.add(src)
+		val downloads = linkedSetOf<String>()
+
+		// 1. Direct iframe embed players
+		doc.select("iframe[src], iframe[data-src], [data-video], [data-embed]").forEach { el ->
+			val candidates = listOf(
+				el.attrAsAbsoluteUrlOrNull("src"),
+				el.attrAsAbsoluteUrlOrNull("data-src"),
+				el.attrAsAbsoluteUrlOrNull("data-video"),
+				el.attrAsAbsoluteUrlOrNull("data-embed"),
+			)
+			candidates.forEach { src ->
+				if (!src.isNullOrBlank() && src.startsWith("http") && !src.contains("ads", true)) {
+					streams.add(src)
+				}
+			}
 		}
-		Regex("https?://[^\"'\\s<>]+\\.(?:m3u8|mp4)(?:\\?[^\"'\\s<>]*)?", RegexOption.IGNORE_CASE)
+
+		// 2. Decode base64 <option value="PGlmcmFtZ..."> mirror servers (AnimeShinobi / Donghua WordPress)
+		val srcAttrRegex = Regex("""src\s*=\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+		doc.select("select.mirror option[value], option[value]").forEach { opt ->
+			val rawVal = opt.attr("value").trim()
+			if (rawVal.length >= 24 && !rawVal.startsWith("http")) {
+				val decoded = runCatching {
+					String(Base64.getDecoder().decode(rawVal), Charsets.UTF_8)
+				}.getOrNull()
+				if (!decoded.isNullOrBlank()) {
+					srcAttrRegex.findAll(decoded).forEach { m ->
+						val url = m.groupValues[1]
+						if (url.startsWith("http") && !url.endsWith("video=")) {
+							streams.add(url)
+						}
+					}
+				}
+			} else if (rawVal.startsWith("http")) {
+				streams.add(rawVal)
+			}
+		}
+
+		// 3. Direct <source src> and JS .m3u8 / .mp4 streams
+		doc.select("video source[src], source[src]").forEach { srcEl ->
+			srcEl.attrAsAbsoluteUrlOrNull("src")?.takeIf { it.startsWith("http") }?.let { streams.add(it) }
+		}
+		Regex("""https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
 			.findAll(doc.outerHtml())
 			.forEach { streams.add(it.value) }
+
+		// 4. Download section mirrors (surfaced via "dl:" prefix to Watch Screen Download Pill)
+		doc.select(".soraurlx a[href], .dlbox a[href], .download a[href], .mctnx a[href], a[href*=\"download\"], a[href*=\"mediafire\"], a[href*=\"mega.nz\"], a[href*=\"pixeldrain\"], a[href*=\"gofile\"], a[href*=\"drive.google\"], a[href*=\"terabox\"]")
+			.forEach { a ->
+				val href = a.attrAsAbsoluteUrlOrNull("href")
+				if (!href.isNullOrBlank() && href.startsWith("http")) {
+					downloads.add(href)
+				}
+			}
+
 		if (streams.isEmpty()) streams.add(absUrl)
-		return streams.map { streamUrl ->
-			MangaPage(
-				id = generateUid(streamUrl),
-				url = streamUrl,
-				preview = null,
-				source = source,
-			)
+		val out = mutableListOf<MangaPage>()
+		streams.forEach { s ->
+			out += MangaPage(id = generateUid(s), url = s, preview = null, source = source)
 		}
+		downloads.take(12).forEach { d ->
+			out += MangaPage(id = generateUid("dl:$d"), url = "dl:$d", preview = null, source = source)
+		}
+		return out
 	}
 
 	override suspend fun getPageUrl(page: MangaPage): String = page.url
+
+	private companion object {
+		val SKIP_LINK_SUBSTRINGS = listOf(
+			"facebook.com", "twitter.com", "x.com", "whatsapp", "t.me/share",
+			"pinterest", "instagram.com", "youtube.com/share", "/wp-login",
+		)
+	}
 }
+
+private fun encodeQuery(q: String): String = URLEncoder.encode(q.trim(), "UTF-8")
+
+// ---------------------------------------------------------------------------
+// DONGHUA (Live-Verified 200 OK Modular Parsers)
+// ---------------------------------------------------------------------------
 
 @MangaSourceParser("ANIMEXIN", "AnimeXin", "en", ContentType.DONGHUA)
 internal class AnimeXinParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMEXIN, pageSize = 30) {
 	override val configKeyDomain = ConfigKey.Domain("animexin.dev")
-
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${q.replace(' ', '+')}"
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
 		val ord = when (order) {
 			SortOrder.UPDATED -> "update"
 			SortOrder.NEWEST -> "latest_added"
@@ -215,10 +285,115 @@ internal class AnimeXinParser(context: MangaLoaderContext) :
 internal class DonghuaStreamParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.DONGHUASTREAM) {
 	override val configKeyDomain = ConfigKey.Domain("donghuastream.org")
-
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${q.replace(' ', '+')}"
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
+		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
+		return "https://$domain/anime/?page=$page&order=$ord"
+	}
+}
+
+@MangaSourceParser("DONGHUA4K", "Donghua4K", "en", ContentType.DONGHUA)
+internal class Donghua4KParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.DONGHUA4K) {
+	override val configKeyDomain = ConfigKey.Domain("donghua4k.net")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
+		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
+		return "https://$domain/anime/?page=$page&order=$ord"
+	}
+}
+
+@MangaSourceParser("ANIMEKHOR", "AnimeKhor", "en", ContentType.DONGHUA)
+internal class AnimeKhorParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMEKHOR) {
+	override val configKeyDomain = ConfigKey.Domain("animekhor.org")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
+		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
+		return "https://$domain/anime/?page=$page&order=$ord"
+	}
+}
+
+@MangaSourceParser("LMANIME", "LMAnime", "en", ContentType.DONGHUA)
+internal class LmAnimeParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.LMANIME) {
+	override val configKeyDomain = ConfigKey.Domain("lmanime.com")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
+		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
+		return "https://$domain/anime/?page=$page&order=$ord"
+	}
+}
+
+@MangaSourceParser("CHIKIANIMATION", "ChikiAnimation", "en", ContentType.DONGHUA)
+internal class ChikiAnimationParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.CHIKIANIMATION) {
+	override val configKeyDomain = ConfigKey.Domain("chikianimation.online")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
+		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
+		return "https://$domain/anime/?page=$page&order=$ord"
+	}
+}
+
+@MangaSourceParser("ANIME4I", "Anime4i", "en", ContentType.DONGHUA)
+internal class Anime4iParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIME4I) {
+	override val configKeyDomain = ConfigKey.Domain("anime4i.com")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
+		return "https://$domain/anime/?page=$page&order=$ord"
+	}
+}
+
+@MangaSourceParser("MYDONGHUA", "MyDonghua", "en", ContentType.DONGHUA)
+internal class MyDonghuaParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.MYDONGHUA) {
+	override val configKeyDomain = ConfigKey.Domain("mydonghua.com")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("NARULDONGHUA", "NarulDonghua", "en", ContentType.DONGHUA)
+internal class NarulDonghuaParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.NARULDONGHUA) {
+	override val configKeyDomain = ConfigKey.Domain("naruldonghua.com")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
+		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
+		return "https://$domain/anime/?page=$page&order=$ord"
+	}
+}
+
+@MangaSourceParser("WOWTOPIX", "WowTopix", "en", ContentType.DONGHUA)
+internal class WowTopixParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.WOWTOPIX) {
+	override val configKeyDomain = ConfigKey.Domain("wowtopix.com")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("LUCIFERDONGHUA", "LuciferDonghua", "en", ContentType.DONGHUA)
+internal class LuciferDonghuaParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.LUCIFERDONGHUA) {
+	override val configKeyDomain = ConfigKey.Domain("luciferdonghua.org")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
 		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
 		return "https://$domain/anime/?page=$page&order=$ord"
 	}
@@ -236,7 +411,9 @@ internal class DonghuaWorldParser(context: MangaLoaderContext) :
 	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
 		val q = filter.query?.trim()
 		val url = if (!q.isNullOrEmpty()) {
-			"https://$domain/api/search?q=${q.replace(' ', '+')}"
+			"https://$domain/api/search?q=${encodeQuery(q)}"
+		} else if (order == SortOrder.UPDATED) {
+			"https://$domain/api/series/latest-updates?page=$page&limit=$pageSize"
 		} else {
 			"https://$domain/api/series/popular?tab=weekly&limit=$pageSize&page=$page"
 		}
@@ -300,18 +477,9 @@ internal class DonghuaWorldParser(context: MangaLoaderContext) :
 	override suspend fun getPageUrl(page: MangaPage): String = page.url
 }
 
-@MangaSourceParser("LUCIFERDONGHUA", "LuciferDonghua", "en", ContentType.DONGHUA)
-internal class LuciferDonghuaParser(context: MangaLoaderContext) :
-	YoMiTsuStreamingParserBase(context, MangaParserSource.LUCIFERDONGHUA) {
-	override val configKeyDomain = ConfigKey.Domain("luciferdonghua.org")
-
-	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
-		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${q.replace(' ', '+')}"
-		val ord = if (order == SortOrder.UPDATED) "update" else "popular"
-		return "https://$domain/anime/?page=$page&order=$ord"
-	}
-}
+// ---------------------------------------------------------------------------
+// ANIME (Live-Verified Modular Parsers)
+// ---------------------------------------------------------------------------
 
 @MangaSourceParser("ANILISTANIME", "AniList Anime", "en", ContentType.ANIME)
 internal class AniListAnimeParser(context: MangaLoaderContext) :
@@ -341,8 +509,7 @@ internal class AniListAnimeParser(context: MangaLoaderContext) :
 			  }
 			}
 		""".trimIndent()
-		val payload = JSONObject().put("query", query)
-		val resp = webClient.httpPost("https://$domain", payload).parseJson()
+		val resp = webClient.httpPost("https://$domain", JSONObject().put("query", query)).parseJson()
 		val media = resp.optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return emptyList()
 		return (0 until media.length()).mapNotNull { i ->
 			val m = media.optJSONObject(i) ?: return@mapNotNull null
@@ -420,35 +587,135 @@ internal class AniListAnimeParser(context: MangaLoaderContext) :
 internal class HiAnimeParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.HIANIME) {
 	override val configKeyDomain = ConfigKey.Domain("hianime.to", "hianimez.to")
-
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/search?keyword=${q.replace(' ', '+')}&page=$page"
+		if (!q.isNullOrEmpty()) return "https://$domain/search?keyword=${encodeQuery(q)}&page=$page"
 		return "https://$domain/${if (order == SortOrder.UPDATED) "recently-updated" else "most-popular"}?page=$page"
 	}
+}
+
+@MangaSourceParser("ANIMECUBE", "AnimeCube", "en", ContentType.ANIME)
+internal class AnimeCubeParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMECUBE) {
+	override val configKeyDomain = ConfigKey.Domain("animecube.live")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("ANIMEKILL", "AnimeKill", "en", ContentType.ANIME)
+internal class AnimeKillParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMEKILL) {
+	override val configKeyDomain = ConfigKey.Domain("animekill.com")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+// ---------------------------------------------------------------------------
+// DRAMA (Native KissKH JSON API + Live-Verified 200 OK Modular Parsers)
+// ---------------------------------------------------------------------------
+
+@MangaSourceParser("KISSKH", "KissKH", "en", ContentType.DRAMA)
+internal class KissKhParser(context: MangaLoaderContext) :
+	PagedMangaParser(context, MangaParserSource.KISSKH, pageSize = 24) {
+	override val configKeyDomain = ConfigKey.Domain("kisskh.is", "kisskh.co", "kisskh.org")
+	override val availableSortOrders: Set<SortOrder> = EnumSet.of(SortOrder.POPULARITY, SortOrder.UPDATED)
+	override val filterCapabilities = MangaListFilterCapabilities(isSearchSupported = true)
+
+	override suspend fun getFilterOptions(): MangaListFilterOptions = MangaListFilterOptions()
+
+	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
+		val q = filter.query?.trim()
+		val url = if (!q.isNullOrEmpty()) {
+			"https://$domain/api/DramaList/Search?q=${encodeQuery(q)}&type=0"
+		} else {
+			val ord = if (order == SortOrder.UPDATED) 2 else 1
+			"https://$domain/api/DramaList/List?page=$page&type=0&sub=0&country=0&status=0&order=$ord&pageSize=$pageSize"
+		}
+		val rawText = webClient.httpGet(url).use { it.body.string() }
+		val arr: JSONArray = if (rawText.trimStart().startsWith("[")) {
+			JSONArray(rawText)
+		} else {
+			JSONObject(rawText).optJSONArray("data") ?: return emptyList()
+		}
+		return (0 until arr.length()).mapNotNull { i ->
+			val o = arr.optJSONObject(i) ?: return@mapNotNull null
+			val id = o.optInt("id", 0)
+			if (id <= 0) return@mapNotNull null
+			val title = o.getStringOrNull("title") ?: "Drama #$id"
+			val rel = "/Drama/$id"
+			Manga(
+				id = generateUid(rel),
+				title = title,
+				altTitles = emptySet(),
+				url = rel,
+				publicUrl = "https://$domain/Drama/$id",
+				rating = RATING_UNKNOWN,
+				contentRating = ContentRating.SAFE,
+				coverUrl = o.getStringOrNull("thumbnail"),
+				tags = emptySet(),
+				state = null,
+				authors = emptySet(),
+				source = source,
+			)
+		}
+	}
+
+	override suspend fun getDetails(manga: Manga): Manga {
+		val id = manga.url.substringAfterLast('/').toIntOrNull() ?: return manga
+		val json = webClient.httpGet("https://$domain/api/DramaList/Drama/$id").parseJson()
+		val statusRaw = json.getStringOrNull("status")?.lowercase().orEmpty()
+		val state = when {
+			statusRaw.contains("complet") -> MangaState.FINISHED
+			statusRaw.contains("upcoming") -> MangaState.UPCOMING
+			else -> MangaState.ONGOING
+		}
+		val epArr = json.optJSONArray("episodes") ?: JSONArray()
+		val chapters = (0 until epArr.length()).mapNotNull { i ->
+			val ep = epArr.optJSONObject(i) ?: return@mapNotNull null
+			val eid = ep.optInt("id", 0)
+			val num = ep.optDouble("number", (i + 1).toDouble()).toFloat()
+			val epUrl = "/Drama/$id/Episode-$num?id=$id&ep=$eid"
+			MangaChapter(
+				id = generateUid(epUrl),
+				title = "Episode ${if (num % 1f == 0f) num.toInt() else num}",
+				number = num,
+				volume = 0,
+				url = epUrl,
+				scanlator = "KissKH",
+				uploadDate = 0L,
+				branch = null,
+				source = source,
+			)
+		}.reversed()
+		return manga.copy(
+			title = json.getStringOrNull("title") ?: manga.title,
+			description = json.getStringOrNull("description") ?: manga.description,
+			coverUrl = json.getStringOrNull("thumbnail") ?: manga.coverUrl,
+			state = state,
+			chapters = chapters,
+		)
+	}
+
+	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> =
+		listOf(MangaPage(id = generateUid(chapter.url), url = chapter.url.toAbsoluteUrl(domain), preview = null, source = source))
+
+	override suspend fun getPageUrl(page: MangaPage): String = page.url
 }
 
 @MangaSourceParser("DRAMACOOL", "DramaCool", "en", ContentType.DRAMA)
 internal class DramaCoolParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.DRAMACOOL) {
 	override val configKeyDomain = ConfigKey.Domain("wxx.dramacool.com.tr", "dramacool.com.tr")
-
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${q.replace(' ', '+')}"
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
 		return "https://$domain/drama-list/page/$page/"
-	}
-}
-
-@MangaSourceParser("KISSKH", "KissKH", "en", ContentType.DRAMA)
-internal class KissKhParser(context: MangaLoaderContext) :
-	YoMiTsuStreamingParserBase(context, MangaParserSource.KISSKH) {
-	override val configKeyDomain = ConfigKey.Domain("kisskh.is", "kisskh.co", "kisskh.org")
-
-	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
-		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/?s=${q.replace(' ', '+')}"
-		return "https://$domain/page/$page/"
 	}
 }
 
@@ -456,23 +723,98 @@ internal class KissKhParser(context: MangaLoaderContext) :
 internal class AsianCParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.ASIANC) {
 	override val configKeyDomain = ConfigKey.Domain("asianc.id")
-
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${q.replace(' ', '+')}"
+		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"
 		return "https://$domain/page/$page/"
 	}
 }
 
-@MangaSourceParser("MYASIANTV", "MyAsianTV", "en", ContentType.DRAMA)
-internal class MyAsianTvParser(context: MangaLoaderContext) :
-	YoMiTsuStreamingParserBase(context, MangaParserSource.MYASIANTV) {
-	override val configKeyDomain = ConfigKey.Domain("myasiantv.here", "myasiantv.ac")
-
+@MangaSourceParser("ASIANLOAD", "AsianLoad", "en", ContentType.DRAMA)
+internal class AsianLoadParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.ASIANLOAD) {
+	override val configKeyDomain = ConfigKey.Domain("asianload.org")
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${q.replace(' ', '+')}"
-		return "https://$domain/page/$page/"
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("DRAMANICE", "DramaNice", "en", ContentType.DRAMA)
+internal class DramaNiceParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.DRAMANICE) {
+	override val configKeyDomain = ConfigKey.Domain("dramanice.cyou")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return "https://$domain/popular-dramas/"
+	}
+}
+
+@MangaSourceParser("KISSASIA", "KissAsia", "en", ContentType.DRAMA)
+internal class KissAsiaParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.KISSASIA) {
+	override val configKeyDomain = ConfigKey.Domain("kissasia.cam")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("KISSBAE", "KissBae", "en", ContentType.DRAMA)
+internal class KissBaeParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.KISSBAE) {
+	override val configKeyDomain = ConfigKey.Domain("kissbae.com")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("KSHOW123", "KShow123", "en", ContentType.DRAMA)
+internal class KShow123Parser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.KSHOW123) {
+	override val configKeyDomain = ConfigKey.Domain("kshow123.tv")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search/${encodeQuery(q)}/"
+		return "https://$domain/show/${if (order == SortOrder.UPDATED) "latest" else "popular"}/?page=$page"
+	}
+}
+
+@MangaSourceParser("ONETOUCHTV", "OneTouchTV", "en", ContentType.DRAMA)
+internal class OneTouchTvParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.ONETOUCHTV) {
+	override val configKeyDomain = ConfigKey.Domain("onetouchtv.xyz")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${encodeQuery(q)}"
+		return "https://$domain/"
+	}
+}
+
+@MangaSourceParser("ONLYKDRAMA", "OnlyKDrama", "en", ContentType.DRAMA)
+internal class OnlyKDramaParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.ONLYKDRAMA) {
+	override val configKeyDomain = ConfigKey.Domain("onlykdrama.love")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("DRAMADEX", "DramaDex", "en", ContentType.DRAMA)
+internal class DramaDexParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.DRAMADEX) {
+	override val configKeyDomain = ConfigKey.Domain("www.dramadex.com")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
 	}
 }
 
@@ -480,10 +822,9 @@ internal class MyAsianTvParser(context: MangaLoaderContext) :
 internal class DramaHqParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.DRAMAHQ) {
 	override val configKeyDomain = ConfigKey.Domain("dramahq.tv")
-
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${q.replace(' ', '+')}&page=$page"
+		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${encodeQuery(q)}&page=$page"
 		return "https://$domain/?page=$page"
 	}
 }
