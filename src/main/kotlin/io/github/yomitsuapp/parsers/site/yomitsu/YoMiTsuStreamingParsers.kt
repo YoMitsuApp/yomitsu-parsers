@@ -206,11 +206,23 @@ internal abstract class YoMiTsuStreamingParserBase(
 	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> {
 		val absUrl = chapter.url.toAbsoluteUrl(domain)
 		val doc = fetchWithMirrorFallback(absUrl)
-		val streams = linkedSetOf<String>()
-		val downloads = linkedSetOf<String>()
+		val streams = linkedMapOf<String, String>() // URL -> exact website server label
+		val downloads = linkedMapOf<String, String>() // URL -> exact download link label
+
+		fun addStream(url: String, label: String?) {
+			if (!url.startsWith("http") || url.contains("ads", true) || url.endsWith("video=")) return
+			val cleanLabel = label?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
+				?: formatHostServerFallback(url)
+			// Prefer a real website label over an auto-generated fallback if already seen
+			val existing = streams[url]
+			if (existing == null || (label != null && existing.endsWith("Mirror"))) {
+				streams[url] = cleanLabel
+			}
+		}
 
 		// 1. Direct iframe embed players
 		doc.select("iframe[src], iframe[data-src], [data-video], [data-embed]").forEach { el ->
+			val label = el.attr("title").ifBlank { el.attr("data-name") }.ifBlank { el.attr("aria-label") }.nullIfEmpty()
 			val candidates = listOf(
 				el.attrAsAbsoluteUrlOrNull("src"),
 				el.attrAsAbsoluteUrlOrNull("data-src"),
@@ -218,76 +230,110 @@ internal abstract class YoMiTsuStreamingParserBase(
 				el.attrAsAbsoluteUrlOrNull("data-embed"),
 			)
 			candidates.forEach { src ->
-				if (!src.isNullOrBlank() && src.startsWith("http") && !src.contains("ads", true)) {
-					streams.add(src)
-				}
+				if (!src.isNullOrBlank()) addStream(src, label)
 			}
 		}
 
-		// 2. Decode base64 <option value="PGlmcmFtZ..."> mirror servers (AnimeShinobi / Donghua WordPress)
-		val srcAttrRegex = Regex("""src\s*=\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+		// 2. Decode base64 <option value="PGlmcmFtZ..."> mirror servers (AnimeXin / Donghua WordPress) preserving exact <option> text!
+		// Supports both https:// and protocol-relative //ok.ru/... URLs
+		val srcAttrRegex = Regex("""src\s*=\s*["']((?:https?:)?//[^"']+)["']""", RegexOption.IGNORE_CASE)
 		doc.select("select.mirror option[value], option[value]").forEach { opt ->
 			val rawVal = opt.attr("value").trim()
+			val optLabel = opt.text().replace(Regex("\\s+"), " ").trim().nullIfEmpty()
 			if (rawVal.length >= 24 && !rawVal.startsWith("http")) {
 				val decoded = runCatching {
 					String(Base64.getDecoder().decode(rawVal), Charsets.UTF_8)
 				}.getOrNull()
 				if (!decoded.isNullOrBlank()) {
 					srcAttrRegex.findAll(decoded).forEach { m ->
-						val url = m.groupValues[1]
-						if (url.startsWith("http") && !url.endsWith("video=")) {
-							streams.add(url)
-						}
+						val rawUrl = m.groupValues[1]
+						val normalized = if (rawUrl.startsWith("//")) "https:$rawUrl" else rawUrl
+						addStream(normalized, optLabel)
 					}
 				}
-			} else if (rawVal.startsWith("http")) {
-				streams.add(rawVal)
+			} else if (rawVal.startsWith("http") || rawVal.startsWith("//")) {
+				val normalized = if (rawVal.startsWith("//")) "https:$rawVal" else rawVal
+				addStream(normalized, optLabel)
 			}
 		}
 
 		// 3. Direct <source src> and JS .m3u8 / .mp4 streams
 		doc.select("video source[src], source[src]").forEach { srcEl ->
-			srcEl.attrAsAbsoluteUrlOrNull("src")?.takeIf { it.startsWith("http") }?.let { streams.add(it) }
+			val label = srcEl.attr("label").ifBlank { srcEl.attr("data-res") }.nullIfEmpty()
+			srcEl.attrAsAbsoluteUrlOrNull("src")?.let { addStream(it, label) }
 		}
 		Regex("""https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
 			.findAll(doc.outerHtml())
-			.forEach { streams.add(it.value) }
+			.forEach { addStream(it.value, null) }
 
 		// 4. Download section mirrors (surfaced via "dl:" prefix to Watch Screen Download Pill)
 		doc.select(".soraurlx a[href], .dlbox a[href], .download a[href], .mctnx a[href], a[href*=\"download\"], a[href*=\"mediafire\"], a[href*=\"mega.nz\"], a[href*=\"pixeldrain\"], a[href*=\"gofile\"], a[href*=\"drive.google\"], a[href*=\"terabox\"]")
 			.forEach { a ->
 				val href = a.attrAsAbsoluteUrlOrNull("href")
 				if (!href.isNullOrBlank() && href.startsWith("http")) {
-					downloads.add(href)
+					val dlLabel = a.text().replace(Regex("\\s+"), " ").trim().nullIfEmpty()
+						?: formatHostServerFallback(href)
+					downloads.putIfAbsent(href, dlLabel)
 				}
 			}
 
-		if (streams.isEmpty()) streams.add(absUrl)
-		// Unwrap direct .m3u8/.mp4 streams from up to 3 top embed iframes for native Media3 playback
-		val directStreams = linkedSetOf<String>()
+		if (streams.isEmpty()) streams[absUrl] = formatHostServerFallback(absUrl)
+		// Unwrap direct .m3u8/.mp4 streams from up to 3 top embed iframes for native Media3 playback,
+		// inheriting the parent website's exact <option> label!
+		val directStreams = linkedMapOf<String, String>()
 		val embedRegex = Regex("""https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
-		for (candidate in streams.take(3)) {
+		for ((candidate, label) in streams.entries.take(3)) {
 			val lower = candidate.lowercase()
 			if (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".webm")) {
-				directStreams.add(candidate)
+				directStreams[candidate] = label
 				continue
 			}
 			runCatching {
 				val embedHtml = webClient.httpGet(candidate).use { it.body.string() }
-				embedRegex.find(embedHtml)?.value?.replace("\\/", "/")?.let { directStreams.add(it) }
+				embedRegex.find(embedHtml)?.value?.replace("\\/", "/")?.let { unwrapped ->
+					directStreams.putIfAbsent(unwrapped, label)
+				}
 			}
 		}
 		val out = mutableListOf<MangaPage>()
-		directStreams.forEach { s ->
-			out += MangaPage(id = generateUid(s), url = s, preview = null, source = source)
+		directStreams.forEach { (s, label) ->
+			out += MangaPage(id = generateUid(s), url = s, preview = label, source = source)
 		}
-		streams.filterNot { it in directStreams }.forEach { s ->
-			out += MangaPage(id = generateUid(s), url = s, preview = null, source = source)
+		streams.entries.filterNot { it.key in directStreams }.forEach { (s, label) ->
+			out += MangaPage(id = generateUid(s), url = s, preview = label, source = source)
 		}
-		downloads.take(12).forEach { d ->
-			out += MangaPage(id = generateUid("dl:$d"), url = "dl:$d", preview = null, source = source)
+		downloads.entries.take(12).forEach { (d, label) ->
+			out += MangaPage(id = generateUid("dl:$d"), url = "dl:$d", preview = label, source = source)
 		}
 		return out
+	}
+
+	private fun formatHostServerFallback(url: String): String {
+		val lower = url.lowercase()
+		val host = when {
+			lower.contains("dailymotion") -> "Dailymotion"
+			lower.contains("ok.ru") || lower.contains("odnoklassniki") -> "Ok.ru"
+			lower.contains("odysee") -> "Odysee"
+			lower.contains("dtube") || lower.contains("d.tube") -> "Dtube"
+			lower.contains("rumble") -> "Rumble"
+			lower.contains("mega.nz") -> "Mega"
+			lower.contains("dood") || lower.contains("my3cloud") -> "DoodStream"
+			lower.contains("streamtape") -> "StreamTape"
+			lower.contains("vidhide") -> "VidHide"
+			lower.contains("mixdrop") -> "MixDrop"
+			lower.contains("mp4upload") -> "MP4Upload"
+			lower.contains("streamwish") -> "StreamWish"
+			lower.contains("voe.") -> "VOE"
+			else -> url.removePrefix("https://").removePrefix("http://").substringBefore("/").removePrefix("www.")
+				.substringBefore('.').replaceFirstChar { it.uppercase() }.ifBlank { "Stream" }
+		}
+		val lang = when {
+			lower.contains("eng") -> "English"
+			lower.contains("indo") -> "Indonesia"
+			lower.contains("sub") -> "Sub"
+			else -> null
+		}
+		return if (lang != null) "$host • $lang" else "$host Mirror"
 	}
 
 	override suspend fun getPageUrl(page: MangaPage): String = page.url
