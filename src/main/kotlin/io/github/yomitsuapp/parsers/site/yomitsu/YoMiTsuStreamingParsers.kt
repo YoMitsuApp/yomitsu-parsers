@@ -74,8 +74,15 @@ internal abstract class YoMiTsuStreamingParserBase(
 		availableStates = EnumSet.of(MangaState.ONGOING, MangaState.FINISHED, MangaState.UPCOMING),
 	)
 
+	override fun getRequestHeaders() = super.getRequestHeaders().newBuilder()
+		.set("User-Agent", MOBILE_CHROME_UA)
+		.set("Accept-Language", "en-US,en;q=0.9")
+		.set("Referer", "https://$domain/")
+		.build()
+
 	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
-		val doc = webClient.httpGet(buildListUrl(page, order, filter)).parseHtml()
+		val url = buildListUrl(page, order, filter)
+		val doc = fetchWithMirrorFallback(url)
 		val seen = hashSetOf<String>()
 		return doc.select(cardSelector).mapNotNull { card ->
 			val link = card.selectFirst("a[href]") ?: return@mapNotNull null
@@ -106,8 +113,25 @@ internal abstract class YoMiTsuStreamingParserBase(
 		}
 	}
 
+	private suspend fun fetchWithMirrorFallback(primaryUrl: String): Document {
+		val candidates = linkedSetOf(primaryUrl)
+		val path = primaryUrl.removePrefix("https://$domain").removePrefix("http://$domain")
+		for (alt in configKeyDomain.presetValues) {
+			candidates.add("https://$alt$path")
+		}
+		var lastErr: Throwable? = null
+		for (u in candidates) {
+			try {
+				return webClient.httpGet(u).parseHtml()
+			} catch (t: Throwable) {
+				lastErr = t
+			}
+		}
+		throw lastErr ?: IllegalStateException("All mirrors unreachable for $source")
+	}
+
 	override suspend fun getDetails(manga: Manga): Manga {
-		val doc = webClient.httpGet(manga.url.toAbsoluteUrl(domain)).parseHtml()
+		val doc = fetchWithMirrorFallback(manga.url.toAbsoluteUrl(domain))
 		val studios = doc.select(studioSelector).mapNotNull { it.text().trim().nullIfEmpty() }.toSet()
 		val statusRaw = doc.select(stateSelector).text().lowercase()
 		val state = when {
@@ -181,7 +205,7 @@ internal abstract class YoMiTsuStreamingParserBase(
 
 	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> {
 		val absUrl = chapter.url.toAbsoluteUrl(domain)
-		val doc = webClient.httpGet(absUrl).parseHtml()
+		val doc = fetchWithMirrorFallback(absUrl)
 		val streams = linkedSetOf<String>()
 		val downloads = linkedSetOf<String>()
 
@@ -239,8 +263,25 @@ internal abstract class YoMiTsuStreamingParserBase(
 			}
 
 		if (streams.isEmpty()) streams.add(absUrl)
+		// Unwrap direct .m3u8/.mp4 streams from up to 3 top embed iframes for native Media3 playback
+		val directStreams = linkedSetOf<String>()
+		val embedRegex = Regex("""https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
+		for (candidate in streams.take(3)) {
+			val lower = candidate.lowercase()
+			if (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".webm")) {
+				directStreams.add(candidate)
+				continue
+			}
+			runCatching {
+				val embedHtml = webClient.httpGet(candidate).use { it.body.string() }
+				embedRegex.find(embedHtml)?.value?.replace("\\/", "/")?.let { directStreams.add(it) }
+			}
+		}
 		val out = mutableListOf<MangaPage>()
-		streams.forEach { s ->
+		directStreams.forEach { s ->
+			out += MangaPage(id = generateUid(s), url = s, preview = null, source = source)
+		}
+		streams.filterNot { it in directStreams }.forEach { s ->
 			out += MangaPage(id = generateUid(s), url = s, preview = null, source = source)
 		}
 		downloads.take(12).forEach { d ->
@@ -586,7 +627,7 @@ internal class AniListAnimeParser(context: MangaLoaderContext) :
 @MangaSourceParser("HIANIME", "HiAnime", "en", ContentType.ANIME)
 internal class HiAnimeParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.HIANIME) {
-	override val configKeyDomain = ConfigKey.Domain("hianime.to", "hianimez.to")
+	override val configKeyDomain = ConfigKey.Domain("hianime.to", "hianimez.to", "hianime.sx", "hianime.bz")
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/search?keyword=${encodeQuery(q)}&page=$page"
@@ -821,10 +862,57 @@ internal class DramaDexParser(context: MangaLoaderContext) :
 @MangaSourceParser("DRAMAHQ", "DramaHQ", "en", ContentType.DRAMA)
 internal class DramaHqParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.DRAMAHQ) {
-	override val configKeyDomain = ConfigKey.Domain("dramahq.tv")
+	override val configKeyDomain = ConfigKey.Domain("dramahq.tv", "dramahq.net", "dramahq.org")
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${encodeQuery(q)}&page=$page"
 		return "https://$domain/?page=$page"
 	}
 }
+
+@MangaSourceParser("MKVDRAMA", "MKVDrama", "en", ContentType.DRAMA)
+internal class MkvDramaParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.MKVDRAMA) {
+	override val configKeyDomain = ConfigKey.Domain("mkvdrama.org", "mkvdrama.me", "mkvdrama.net")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("DRAMADAY", "DramaDay", "en", ContentType.DRAMA)
+internal class DramaDayParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.DRAMADAY) {
+	override val configKeyDomain = ConfigKey.Domain("dramaday.me", "dramaday.net")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("ANIMELOADS", "AnimeLoads", "en", ContentType.ANIME)
+internal class AnimeLoadsParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMELOADS) {
+	override val configKeyDomain = ConfigKey.Domain("www.animeloads.org", "animeloads.org")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("DONGHUANATION", "DonghuaNation", "en", ContentType.DONGHUA)
+internal class DonghuaNationParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.DONGHUANATION) {
+	override val configKeyDomain = ConfigKey.Domain("donghuanation.com", "donghuanation.net", "donghuanation.org")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+private const val MOBILE_CHROME_UA =
+	"Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
