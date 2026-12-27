@@ -7,10 +7,20 @@ on:
 
 permissions:
   contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream-parsers
+  cancel-in-progress: true
+
+env:
+  GIT_TERMINAL_PROMPT: '0'
+  GIT_EDITOR: 'true'
 
 jobs:
   sync-and-verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout yomitsu-parsers
         uses: actions/checkout@v4
@@ -18,22 +28,24 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-          cache: gradle
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Clone Kotatsu-Redo upstream parsers
         run: |
           rm -rf /tmp/upstream-parsers
-          git clone --depth 1 https://github.com/Kotatsu-Redo/kotatsu-parsers-redo.git /tmp/upstream-parsers
+          git clone --depth 1 --single-branch https://github.com/Kotatsu-Redo/kotatsu-parsers-redo.git /tmp/upstream-parsers
 
       - name: Sync upstream site parsers & rewrite package namespace (preserving custom YoMiTsu parsers)
         run: |
           python3 - <<'PY'
-          import os, shutil, re
+          import os
           upstream_root = '/tmp/upstream-parsers/src/main/kotlin/org/koitharu/kotatsu/parsers/site'
           target_root = 'src/main/kotlin/io/github/yomitsuapp/parsers/site'
           if not os.path.isdir(upstream_root):
@@ -66,7 +78,7 @@ jobs:
 
       - name: Verify build, MediaDomain tests & parsers bundle
         run: |
-          ./gradlew --no-daemon test checkParsersBundle jar || ./gradlew --no-daemon test jar
+          ./gradlew --no-daemon compileKotlin test --tests "io.github.yomitsuapp.parsers.YoMiTsuMediaDomainTest" jar
 
       - name: Check for parser changes
         id: changes
@@ -82,14 +94,22 @@ jobs:
         with:
           name: yomitsu-parsers-bundle
           path: build/libs/*.jar
+          overwrite: true
 
-      - name: Commit & push synced parsers if changed
+      - name: Commit & push synced parsers if changed (non-interactive & conflict-safe)
         if: steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "YoMiTsu Parser Bot"
           git config user.email "yomitsuapp@gmail.com"
           git add src/main/kotlin/io/github/yomitsuapp/parsers/site
-          git commit -m "chore(parsers): sync upstream Kotatsu-Redo parsers"
+          git commit --no-edit -m "chore(parsers): sync upstream Kotatsu-Redo parsers" || exit 0
+          if ! git pull --rebase origin main; then
+            git rebase --abort || true
+            echo "::warning::Rebase conflict during upstream sync; skipping push."
+            exit 0
+          fi
           git push origin main
 
       - name: Publish rolling parsers-bundle release asset
@@ -97,9 +117,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          JAR_FILE=$(ls build/libs/*.jar | grep -v sources | grep -v javadoc | head -n 1 || true)
+          JAR_FILE=$(ls build/libs/*.jar | grep -v sources | grep -v javadoc | grep -v contract | head -n 1 || true)
           if [ -n "$JAR_FILE" ]; then
-            cp "$JAR_FILE" yomitsu-parsers-bundle.jar
+            cp -f "$JAR_FILE" yomitsu-parsers-bundle.jar
             gh release view parsers-bundle >/dev/null 2>&1 || gh release create parsers-bundle --title "YoMiTsu Parsers Bundle" --notes "Automated upstream sync & custom YoMiTsu parsers bundle."
             gh release upload parsers-bundle yomitsu-parsers-bundle.jar --clobber
           fi

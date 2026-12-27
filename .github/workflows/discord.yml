@@ -10,6 +10,7 @@ permissions: {}
 jobs:
   discordNotification:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
     steps:
