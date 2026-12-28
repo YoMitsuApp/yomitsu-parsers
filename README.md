@@ -72,6 +72,6 @@
   <a href="https://github.com/kotatsu-redo/Kotatsu-Redo"><img src="https://img.shields.io/badge/kotatsu--redo-GitHub-6e56cf?style=flat&logo=github&logoColor=white&labelColor=555555" alt="Kotatsu-Redo" /></a>
   <a href="https://github.com/mihonapp/mihon"><img src="https://img.shields.io/badge/mihon-GitHub-3b6ea5?style=flat&logo=github&logoColor=white&labelColor=555555" alt="Mihon" /></a>
   <a href="https://github.com/recloudstream/cloudstream"><img src="https://img.shields.io/badge/cloudstream-GitHub-7c6bb8?style=flat&logo=github&logoColor=white&labelColor=555555" alt="CloudStream" /></a>
-  <a href="https://t.me/+QL-ESawMITQ0M2I1"><img src="https://img.shields.io/badge/telegram-community-3b82b6?style=flat&logo=telegram&logoColor=white&labelColor=555555" alt="Telegram Community" /></a>
+  <a href="https://t.me/+ZmskPRQo9RFmMTI1"><img src="https://img.shields.io/badge/telegram-community-3b82b6?style=flat&logo=telegram&logoColor=white&labelColor=555555" alt="Telegram Community" /></a>
   <a href="https://github.com/sponsors/OneShadowAK"><img src="https://img.shields.io/badge/sponsor-OneShadowAK-b85d8e?style=flat&logo=githubsponsors&logoColor=white&labelColor=555555" alt="Sponsor" /></a>
 </p>

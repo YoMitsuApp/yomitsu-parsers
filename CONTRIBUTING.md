@@ -102,4 +102,4 @@ Parsers are also published on their own, for the apps already installed to take 
 
 ## Help
 
-If you need help or have some questions, ask a community in our [Telegram chat](https://t.me/+QL-ESawMITQ0M2I1).
+If you need help or have some questions, ask a community in our [Telegram chat](https://t.me/+ZmskPRQo9RFmMTI1).
