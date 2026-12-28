@@ -1,17 +1,40 @@
 <div align="center">
-  <h1>yomitsu-parsers — <code>v5.0.6</code></h1>
+  <img src="https://raw.githubusercontent.com/YoMitsuApp/.github/main/assets/yomitsu_logo.png" width="112" height="112" alt="YoMiTsu Logo" />
+  <h1>yomitsu-parsers — <code>v5.0.7</code></h1>
   <h3><code>io.github.yomitsuapp.parsers</code></h3>
-  <p>Unified pure-Kotlin parser engine powering <b>YoMiTsu v5.0.6</b> across Android, JVM, and upcoming <b>Kotlin Multiplatform</b> desktop &amp; iOS builds. By <b>Amit Kushwaha</b>.</p>
+  <p>Unified pure-Kotlin parser engine powering <b>YoMiTsu v5.0.7</b> across Android, JVM &amp; upcoming <b>Kotlin Multiplatform</b> builds. By <b>Amit Kushwaha</b>.</p>
+
   <p>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases/download/v5.0.6/YoMiTsu-android-v5.0.6.apk"><img src="https://img.shields.io/badge/Download-YoMiTsu--android--v5.0.6.apk-8B5CF6?style=for-the-badge&logo=android&logoColor=white" alt="Download YoMiTsu-android-v5.0.6.apk" /></a>
-    <a href="https://oneshadowak.github.io"><img src="https://img.shields.io/badge/Official%20Website-oneshadowak.github.io-6D28D9?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Official Website" /></a>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu"><img src="https://img.shields.io/badge/YoMiTsu%20App%20Repo-Kotlin-7C3AED?style=for-the-badge&logo=kotlin&logoColor=white" alt="YoMiTsu App Repo" /></a>
-    <a href="https://github.com/YoMitsuApp/yomitsu-parsers"><img src="https://img.shields.io/badge/YoMiTsu%20Parsers%20Repo-Source-A855F7?style=for-the-badge&logo=github&logoColor=white" alt="YoMiTsu Parsers Repo" /></a>
-    <a href="https://github.com/YoMitsuApp/yomitsu-parsers/issues/new"><img src="https://img.shields.io/badge/Report%20Broken%20Source-New%20Issue-F5C542?style=for-the-badge&logo=github&logoColor=07060E" alt="Report Broken Source" /></a>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu/issues/new"><img src="https://img.shields.io/badge/Report%20App%20Bug-YoMiTsu-EF4444?style=for-the-badge&logo=github&logoColor=white" alt="Report App Bug" /></a>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases"><img src="https://img.shields.io/badge/Releases%20%26%20Changelog-v5.0.6-10B981?style=for-the-badge&logo=github&logoColor=white" alt="Releases & Changelog" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases/download/v5.0.7/YoMiTsu-android-v5.0.7.apk"><img src="https://img.shields.io/badge/DOWNLOAD-YoMiTsu--android--v5.0.7.apk-8B5CF6?style=for-the-badge&logo=android&logoColor=white" alt="Download v5.0.7 APK" /></a>
+    <a href="https://oneshadowak.github.io"><img src="https://img.shields.io/badge/WEBSITE-oneshadowak.github.io-6D28D9?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website" /></a>
+    <a href="https://github.com/sponsors/OneShadowAK"><img src="https://img.shields.io/badge/SPONSOR_ON_GITHUB-OneShadowAK-EC4899?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/YoMitsuApp/.github/main/stats/live-installs.json&style=for-the-badge" alt="Live Device Installs" /></a>
+  </p>
+  <p>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu"><img src="https://img.shields.io/badge/APP_REPO-YoMiTsu-7C3AED?style=for-the-badge&logo=kotlin&logoColor=white" alt="YoMiTsu Repo" /></a>
+    <a href="https://github.com/YoMitsuApp/yomitsu-parsers/issues/new"><img src="https://img.shields.io/badge/REPORT_SOURCE-NEW_ISSUE-F5C542?style=for-the-badge&logo=github&logoColor=07060E" alt="Report Broken Source" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu/issues/new"><img src="https://img.shields.io/badge/REPORT_BUG-YoMiTsu-EF4444?style=for-the-badge&logo=github&logoColor=white" alt="Report App Bug" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases/tag/v5.0.7"><img src="https://img.shields.io/badge/RELEASES-v5.0.7-10B981?style=for-the-badge&logo=github&logoColor=white" alt="Releases" /></a>
+    <a href="https://github.com/YoMitsuApp/yomitsu-parsers/blob/main/LICENSE"><img src="https://img.shields.io/badge/LICENSE-GPL--3.0-10B981?style=for-the-badge" alt="GPL-3.0" /></a>
   </p>
 </div>
+
+---
+
+## About
+
+<b>yomitsu-parsers</b> delivers 1,200+ isolated pure-Kotlin parsers across five strict `MediaDomain` channels (`COMIC`, `NOVEL`, `ANIME`, `DONGHUA`, `DRAMA`) with real website `<option>` server labels, protocol-relative embed normalization, hardened CI/CD, and automatic routing of broken-source reports from YoMiTsu's in-app reporter.
+
+<p>
+  <a href="https://github.com/topics/android"><img src="https://img.shields.io/badge/android-2563EB?style=for-the-badge" alt="android" /></a>
+  <a href="https://github.com/topics/kotlin"><img src="https://img.shields.io/badge/kotlin-2563EB?style=for-the-badge" alt="kotlin" /></a>
+  <a href="https://github.com/topics/kotlin-multiplatform"><img src="https://img.shields.io/badge/kotlin--multiplatform-2563EB?style=for-the-badge" alt="kotlin-multiplatform" /></a>
+  <a href="https://github.com/topics/manga-reader"><img src="https://img.shields.io/badge/manga--reader-2563EB?style=for-the-badge" alt="manga-reader" /></a>
+  <a href="https://github.com/topics/novel-reader"><img src="https://img.shields.io/badge/novel--reader-2563EB?style=for-the-badge" alt="novel-reader" /></a>
+  <a href="https://github.com/topics/anime-streaming"><img src="https://img.shields.io/badge/anime--streaming-2563EB?style=for-the-badge" alt="anime-streaming" /></a>
+  <a href="https://github.com/topics/donghua"><img src="https://img.shields.io/badge/donghua-2563EB?style=for-the-badge" alt="donghua" /></a>
+  <a href="https://github.com/topics/yomitsu"><img src="https://img.shields.io/badge/yomitsu-2563EB?style=for-the-badge" alt="yomitsu" /></a>
+</p>
 
 ---
 
@@ -19,7 +42,7 @@
 
 | Domain | Active Sources |
 | :--- | :--- |
-| **`MediaDomain.COMIC`** | 1,000+ upstream comic/manga/manhwa/manhua parsers (split into `General` & `18+`). |
+| **`MediaDomain.COMIC`** | 1,000+ upstream comic/manga/manhwa/manhua parsers (split into `General` &amp; `18+`). |
 | **`MediaDomain.NOVEL`** | `SonicMTL`, `ONE NOVEL`, `WTR-Lab`, `NovelHall`, `Novgo`, `NovelBuddy` |
 | **`MediaDomain.DONGHUA`** | `AnimeXin`, `DonghuaStream`, `Donghua4K`, `AnimeKhor`, `LMAnime`, `ChikiAnimation`, `Anime4i`, `MyDonghua`, `NarulDonghua`, `WowTopix`, `DonghuaWorld`, `LuciferDonghua`, `DonghuaNation` |
 | **`MediaDomain.ANIME`** | `AniList Anime`, `HiAnime`, `AnimeCube`, `AnimeKill`, `AnimeLoads` |
@@ -27,37 +50,28 @@
 
 ---
 
-## Features & CI (`v5.0.6`)
-
-| Feature | Details |
-| :--- | :--- |
-| **In-App Broken-Source Routing** | Receives structured diagnostic reports and masked auto-screenshots directly from YoMiTsu's in-place `ReportIssueBottomSheet`. |
-| **Real Website `<option>` Server Labels** | Preserves exact embed mirror names (e.g., `Hardsub English Dailymotion AX`, `Hardsub English Ok.ru AX`) via `MangaPage.preview`, inherited by unwrapped `.m3u8`/`.mp4` streams. |
-| **Protocol-Relative Embed Normalization** | Automatically normalizes `//ok.ru/videoembed/...` and similar URLs to `https://`. |
-| **Hardened CI/CD & Upstream Sync** | `sync-upstream-parsers.yml` enforces `timeout-minutes: 20`, `concurrency: cancel-in-progress: true`, `GIT_TERMINAL_PROMPT=0`, conflict-safe rebase handling, and local `./scripts/verify_ci.sh`. |
+## Features &amp; Local CI
 
 ```bash
 ./scripts/verify_ci.sh
 ```
 
----
-
-## Upstream Credits & Attribution
-
-| Repository | Role & Inspiration |
+| Feature | Details |
 | :--- | :--- |
-| <a href="https://github.com/KotatsuApp/Kotatsu"><img src="https://img.shields.io/badge/Kotatsu-GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="Kotatsu" /></a> | Core Kotlin parser contract and comic architecture. |
-| <a href="https://github.com/kotatsu-redo/Kotatsu-Redo"><img src="https://img.shields.io/badge/Kotatsu--Redo-GitHub-6D28D9?style=for-the-badge&logo=github&logoColor=white" alt="Kotatsu-Redo" /></a> | Maintained upstream comic parsers and API conventions. |
-| <a href="https://github.com/mihonapp/mihon"><img src="https://img.shields.io/badge/Mihon-GitHub-2563EB?style=for-the-badge&logo=github&logoColor=white" alt="Mihon" /></a> | Modular source catalog paradigm. |
-| <a href="https://github.com/tachiyomiorg/tachiyomi"><img src="https://img.shields.io/badge/Tachiyomi-GitHub-1E293B?style=for-the-badge&logo=github&logoColor=white" alt="Tachiyomi" /></a> | Foundational open-source extension ecosystem heritage. |
-| <a href="https://github.com/aniyomiorg/aniyomi"><img src="https://img.shields.io/badge/Aniyomi-GitHub-7C3AED?style=for-the-badge&logo=github&logoColor=white" alt="Aniyomi" /></a> | Multi-media anime & video source concepts. |
-| <a href="https://github.com/recloudstream/cloudstream"><img src="https://img.shields.io/badge/CloudStream-GitHub-9333EA?style=for-the-badge&logo=github&logoColor=white" alt="CloudStream" /></a> | Video server extractor concepts and mirror labels. |
-| <a href="https://github.com/androidx/media"><img src="https://img.shields.io/badge/AndroidX%20Media3-GitHub-3DDC84?style=for-the-badge&logo=android&logoColor=07060E" alt="AndroidX Media3" /></a> | Native stream playback integration target. |
-| <a href="https://gitlab.com/trixnity/trixnity"><img src="https://img.shields.io/badge/Trixnity-GitLab-FC6D26?style=for-the-badge&logo=gitlab&logoColor=white" alt="Trixnity" /></a> | Kotlin-native Matrix ecosystem inspiration in YoMiTsu. |
+| **In-App Broken-Source Routing** | Receives structured diagnostic reports &amp; masked auto-screenshots directly from YoMiTsu's `ReportIssueBottomSheet` and mirrors alerts to Telegram `#broken-sources`. |
+| **Real Website `<option>` Server Labels** | Preserves exact embed mirror names via `MangaPage.preview`, inherited by unwrapped `.m3u8`/`.mp4` streams. |
+| **Protocol-Relative Embed Normalization** | Automatically normalizes `//ok.ru/videoembed/...` and similar URLs to `https://`. |
+| **Hardened CI/CD &amp; Upstream Sync** | `sync-upstream-parsers.yml` enforces `timeout-minutes: 20`, `concurrency: cancel-in-progress: true`, `GIT_TERMINAL_PROMPT=0`, conflict-safe rebase handling &amp; local verification. |
 
 ---
+
+## Upstream Credits &amp; Community
 
 <p>
-  <a href="https://oneshadowak.github.io"><img src="https://img.shields.io/badge/Developer-Amit%20Kushwaha-8B5CF6?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Amit Kushwaha" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-10B981?style=for-the-badge" alt="GPL-3.0" /></a>
+  <a href="https://github.com/KotatsuApp/Kotatsu"><img src="https://img.shields.io/badge/KOTATSU-GITHUB-181717?style=for-the-badge&logo=github&logoColor=white" alt="Kotatsu" /></a>
+  <a href="https://github.com/kotatsu-redo/Kotatsu-Redo"><img src="https://img.shields.io/badge/KOTATSU--REDO-GITHUB-6D28D9?style=for-the-badge&logo=github&logoColor=white" alt="Kotatsu-Redo" /></a>
+  <a href="https://github.com/mihonapp/mihon"><img src="https://img.shields.io/badge/MIHON-GITHUB-2563EB?style=for-the-badge&logo=github&logoColor=white" alt="Mihon" /></a>
+  <a href="https://github.com/recloudstream/cloudstream"><img src="https://img.shields.io/badge/CLOUDSTREAM-GITHUB-9333EA?style=for-the-badge&logo=github&logoColor=white" alt="CloudStream" /></a>
+  <a href="https://t.me/+QL-ESawMITQ0M2I1"><img src="https://img.shields.io/badge/TELEGRAM-COMMUNITY-2AABEE?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram Community" /></a>
+  <a href="https://github.com/sponsors/OneShadowAK"><img src="https://img.shields.io/badge/SPONSOR-OneShadowAK-EC4899?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor" /></a>
 </p>
