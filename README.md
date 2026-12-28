@@ -1,21 +1,21 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/YoMitsuApp/.github/main/assets/yomitsu_logo.png" width="112" height="112" alt="YoMiTsu Logo" />
-  <h1>yomitsu-parsers — <code>v5.0.7</code></h1>
+  <h1>yomitsu-parsers — <code>v5.0.8</code></h1>
   <h3><code>io.github.yomitsuapp.parsers</code></h3>
-  <p>Unified pure-Kotlin parser engine powering <b>YoMiTsu v5.0.7</b> across Android, JVM &amp; upcoming <b>Kotlin Multiplatform</b> builds. By <b>Amit Kushwaha</b>.</p>
+  <p>Unified pure-Kotlin parser engine powering <b>YoMiTsu v5.0.8</b> across Android, JVM &amp; upcoming <b>Kotlin Multiplatform</b> builds. By <b>Amit Kushwaha</b>.</p>
 
   <p>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases/download/v5.0.7/YoMiTsu-android-v5.0.7.apk"><img src="https://img.shields.io/badge/DOWNLOAD-YoMiTsu--android--v5.0.7.apk-8B5CF6?style=for-the-badge&logo=android&logoColor=white" alt="Download v5.0.7 APK" /></a>
-    <a href="https://oneshadowak.github.io"><img src="https://img.shields.io/badge/WEBSITE-oneshadowak.github.io-6D28D9?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website" /></a>
-    <a href="https://github.com/sponsors/OneShadowAK"><img src="https://img.shields.io/badge/SPONSOR_ON_GITHUB-OneShadowAK-EC4899?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub" /></a>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/YoMitsuApp/.github/main/stats/live-installs.json&style=for-the-badge" alt="Live Device Installs" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases/download/v5.0.8/YoMiTsu-android-v5.0.8.apk"><img src="https://img.shields.io/badge/download-YoMiTsu--android--v5.0.8.apk-6e56cf?style=flat&logo=android&logoColor=white&labelColor=555555" alt="Download v5.0.8 APK" /></a>
+    <a href="https://oneshadowak.github.io"><img src="https://img.shields.io/badge/website-oneshadowak.github.io-6e56cf?style=flat&logo=googlechrome&logoColor=white&labelColor=555555" alt="Website" /></a>
+    <a href="https://github.com/sponsors/OneShadowAK"><img src="https://img.shields.io/badge/sponsor-OneShadowAK-b85d8e?style=flat&logo=githubsponsors&logoColor=white&labelColor=555555" alt="Sponsor on GitHub" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/YoMitsuApp/.github/main/stats/live-installs.json&style=flat" alt="Live Device Installs" /></a>
   </p>
   <p>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu"><img src="https://img.shields.io/badge/APP_REPO-YoMiTsu-7C3AED?style=for-the-badge&logo=kotlin&logoColor=white" alt="YoMiTsu Repo" /></a>
-    <a href="https://github.com/YoMitsuApp/yomitsu-parsers/issues/new"><img src="https://img.shields.io/badge/REPORT_SOURCE-NEW_ISSUE-F5C542?style=for-the-badge&logo=github&logoColor=07060E" alt="Report Broken Source" /></a>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu/issues/new"><img src="https://img.shields.io/badge/REPORT_BUG-YoMiTsu-EF4444?style=for-the-badge&logo=github&logoColor=white" alt="Report App Bug" /></a>
-    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases/tag/v5.0.7"><img src="https://img.shields.io/badge/RELEASES-v5.0.7-10B981?style=for-the-badge&logo=github&logoColor=white" alt="Releases" /></a>
-    <a href="https://github.com/YoMitsuApp/yomitsu-parsers/blob/main/LICENSE"><img src="https://img.shields.io/badge/LICENSE-GPL--3.0-10B981?style=for-the-badge" alt="GPL-3.0" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu"><img src="https://img.shields.io/badge/app repo-YoMiTsu-6e56cf?style=flat&logo=kotlin&logoColor=white&labelColor=555555" alt="YoMiTsu Repo" /></a>
+    <a href="https://github.com/YoMitsuApp/yomitsu-parsers/issues/new"><img src="https://img.shields.io/badge/report source-new%20issue-d97706?style=flat&logo=github&logoColor=white&labelColor=555555" alt="Report Broken Source" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu/issues/new"><img src="https://img.shields.io/badge/report bug-YoMiTsu-c96a2b?style=flat&logo=github&logoColor=white&labelColor=555555" alt="Report App Bug" /></a>
+    <a href="https://github.com/YoMitsuApp/YoMiTsu/releases/tag/v5.0.8"><img src="https://img.shields.io/badge/releases-v5.0.8-3fb950?style=flat&logo=github&logoColor=white&labelColor=555555" alt="Releases" /></a>
+    <a href="https://github.com/YoMitsuApp/yomitsu-parsers/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3fb950?style=flat&labelColor=555555" alt="GPL-3.0" /></a>
   </p>
 </div>
 
@@ -26,14 +26,14 @@
 <b>yomitsu-parsers</b> delivers 1,200+ isolated pure-Kotlin parsers across five strict `MediaDomain` channels (`COMIC`, `NOVEL`, `ANIME`, `DONGHUA`, `DRAMA`) with real website `<option>` server labels, protocol-relative embed normalization, hardened CI/CD, and automatic routing of broken-source reports from YoMiTsu's in-app reporter.
 
 <p>
-  <a href="https://github.com/topics/android"><img src="https://img.shields.io/badge/android-2563EB?style=for-the-badge" alt="android" /></a>
-  <a href="https://github.com/topics/kotlin"><img src="https://img.shields.io/badge/kotlin-2563EB?style=for-the-badge" alt="kotlin" /></a>
-  <a href="https://github.com/topics/kotlin-multiplatform"><img src="https://img.shields.io/badge/kotlin--multiplatform-2563EB?style=for-the-badge" alt="kotlin-multiplatform" /></a>
-  <a href="https://github.com/topics/manga-reader"><img src="https://img.shields.io/badge/manga--reader-2563EB?style=for-the-badge" alt="manga-reader" /></a>
-  <a href="https://github.com/topics/novel-reader"><img src="https://img.shields.io/badge/novel--reader-2563EB?style=for-the-badge" alt="novel-reader" /></a>
-  <a href="https://github.com/topics/anime-streaming"><img src="https://img.shields.io/badge/anime--streaming-2563EB?style=for-the-badge" alt="anime-streaming" /></a>
-  <a href="https://github.com/topics/donghua"><img src="https://img.shields.io/badge/donghua-2563EB?style=for-the-badge" alt="donghua" /></a>
-  <a href="https://github.com/topics/yomitsu"><img src="https://img.shields.io/badge/yomitsu-2563EB?style=for-the-badge" alt="yomitsu" /></a>
+  <a href="https://github.com/topics/android"><img src="https://img.shields.io/badge/android-3b6ea5?style=flat" alt="android" /></a>
+  <a href="https://github.com/topics/kotlin"><img src="https://img.shields.io/badge/kotlin-3b6ea5?style=flat" alt="kotlin" /></a>
+  <a href="https://github.com/topics/kotlin-multiplatform"><img src="https://img.shields.io/badge/kotlin--multiplatform-3b6ea5?style=flat&labelColor=555555" alt="kotlin-multiplatform" /></a>
+  <a href="https://github.com/topics/manga-reader"><img src="https://img.shields.io/badge/manga--reader-3b6ea5?style=flat&labelColor=555555" alt="manga-reader" /></a>
+  <a href="https://github.com/topics/novel-reader"><img src="https://img.shields.io/badge/novel--reader-3b6ea5?style=flat&labelColor=555555" alt="novel-reader" /></a>
+  <a href="https://github.com/topics/anime-streaming"><img src="https://img.shields.io/badge/anime--streaming-3b6ea5?style=flat&labelColor=555555" alt="anime-streaming" /></a>
+  <a href="https://github.com/topics/donghua"><img src="https://img.shields.io/badge/donghua-3b6ea5?style=flat" alt="donghua" /></a>
+  <a href="https://github.com/topics/yomitsu"><img src="https://img.shields.io/badge/yomitsu-3b6ea5?style=flat" alt="yomitsu" /></a>
 </p>
 
 ---
@@ -68,10 +68,10 @@
 ## Upstream Credits &amp; Community
 
 <p>
-  <a href="https://github.com/KotatsuApp/Kotatsu"><img src="https://img.shields.io/badge/KOTATSU-GITHUB-181717?style=for-the-badge&logo=github&logoColor=white" alt="Kotatsu" /></a>
-  <a href="https://github.com/kotatsu-redo/Kotatsu-Redo"><img src="https://img.shields.io/badge/KOTATSU--REDO-GITHUB-6D28D9?style=for-the-badge&logo=github&logoColor=white" alt="Kotatsu-Redo" /></a>
-  <a href="https://github.com/mihonapp/mihon"><img src="https://img.shields.io/badge/MIHON-GITHUB-2563EB?style=for-the-badge&logo=github&logoColor=white" alt="Mihon" /></a>
-  <a href="https://github.com/recloudstream/cloudstream"><img src="https://img.shields.io/badge/CLOUDSTREAM-GITHUB-9333EA?style=for-the-badge&logo=github&logoColor=white" alt="CloudStream" /></a>
-  <a href="https://t.me/+QL-ESawMITQ0M2I1"><img src="https://img.shields.io/badge/TELEGRAM-COMMUNITY-2AABEE?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram Community" /></a>
-  <a href="https://github.com/sponsors/OneShadowAK"><img src="https://img.shields.io/badge/SPONSOR-OneShadowAK-EC4899?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor" /></a>
+  <a href="https://github.com/KotatsuApp/Kotatsu"><img src="https://img.shields.io/badge/kotatsu-GitHub-475569?style=flat&logo=github&logoColor=white&labelColor=555555" alt="Kotatsu" /></a>
+  <a href="https://github.com/kotatsu-redo/Kotatsu-Redo"><img src="https://img.shields.io/badge/kotatsu--redo-GitHub-6e56cf?style=flat&logo=github&logoColor=white&labelColor=555555" alt="Kotatsu-Redo" /></a>
+  <a href="https://github.com/mihonapp/mihon"><img src="https://img.shields.io/badge/mihon-GitHub-3b6ea5?style=flat&logo=github&logoColor=white&labelColor=555555" alt="Mihon" /></a>
+  <a href="https://github.com/recloudstream/cloudstream"><img src="https://img.shields.io/badge/cloudstream-GitHub-7c6bb8?style=flat&logo=github&logoColor=white&labelColor=555555" alt="CloudStream" /></a>
+  <a href="https://t.me/+QL-ESawMITQ0M2I1"><img src="https://img.shields.io/badge/telegram-community-3b82b6?style=flat&logo=telegram&logoColor=white&labelColor=555555" alt="Telegram Community" /></a>
+  <a href="https://github.com/sponsors/OneShadowAK"><img src="https://img.shields.io/badge/sponsor-OneShadowAK-b85d8e?style=flat&logo=githubsponsors&logoColor=white&labelColor=555555" alt="Sponsor" /></a>
 </p>
