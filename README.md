@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/YoMitsuApp/.github/main/assets/yomitsu_logo.png" width="112" height="112" alt="YoMiTsu Logo" />
+  <img src="https://raw.githubusercontent.com/YoMitsuApp/.github/main/assets/yomitsu-app-logo.png" width="112" height="112" alt="YoMiTsu Digital Neko App Logo" />
   <h1>yomitsu-parsers — <code>v5.0.8</code></h1>
   <h3><code>io.github.yomitsuapp.parsers</code></h3>
   <p>Unified pure-Kotlin parser engine powering <b>YoMiTsu v5.0.8</b> across Android, JVM &amp; upcoming <b>Kotlin Multiplatform</b> builds. By <b>Amit Kushwaha</b>.</p>
