@@ -17,7 +17,7 @@ kotlin {
 		commonMain.dependencies {
 			implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
 			implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
-			implementation("com.fleeksoft.ksoup:ksoup:0.2.6")
+			implementation("com.fleeksoft.ksoup:ksoup:0.2.5")
 			implementation("io.ktor:ktor-client-core:3.2.0")
 		}
 		jvmMain.dependencies {
