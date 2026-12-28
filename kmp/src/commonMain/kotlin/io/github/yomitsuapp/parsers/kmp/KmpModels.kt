@@ -51,6 +51,12 @@ public data class KmpChapter(
 public expect object KmpHttpBridge {
 	public suspend fun get(url: String, headers: Map<String, String> = emptyMap()): String
 	public suspend fun postJson(url: String, jsonBody: String, headers: Map<String, String> = emptyMap()): String
+	public suspend fun putText(
+		url: String,
+		body: String,
+		contentType: String = "application/json",
+		headers: Map<String, String> = emptyMap(),
+	): Int
 	public suspend fun getBytes(url: String, headers: Map<String, String> = emptyMap()): ByteArray?
 }
 
@@ -86,7 +92,7 @@ public object KmpLiveCatalogClient {
 		} else {
 			"https://api.mangadex.org/manga?limit=$limit&title=${encodeQuery(query.trim())}&includes[]=cover_art"
 		}
-		val raw = KmpHttpBridge.get(url, mapOf("Accept" to "application/json", "User-Agent" to "YoMiTsu-KMP/5.2.0"))
+		val raw = KmpHttpBridge.get(url, mapOf("Accept" to "application/json", "User-Agent" to "YoMiTsu-KMP/5.3.0"))
 		val root = json.parseToJsonElement(raw).jsonObject
 		val data = root["data"] as? JsonArray ?: return emptyList()
 		return data.mapNotNull { el ->
@@ -118,7 +124,7 @@ public object KmpLiveCatalogClient {
 
 	public suspend fun fetchMangaDexChapters(mangaId: String, limit: Int = 40): List<KmpChapter> {
 		val url = "https://api.mangadex.org/manga/$mangaId/feed?limit=$limit&translatedLanguage[]=en&order[chapter]=desc"
-		val raw = KmpHttpBridge.get(url, mapOf("Accept" to "application/json", "User-Agent" to "YoMiTsu-KMP/5.2.0"))
+		val raw = KmpHttpBridge.get(url, mapOf("Accept" to "application/json", "User-Agent" to "YoMiTsu-KMP/5.3.0"))
 		val data = json.parseToJsonElement(raw).jsonObject["data"] as? JsonArray ?: return emptyList()
 		return data.mapNotNull { el ->
 			val obj = el.jsonObject

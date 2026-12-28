@@ -43,6 +43,30 @@ public actual object KmpHttpBridge {
 			}
 		}
 
+	public actual suspend fun putText(
+		url: String,
+		body: String,
+		contentType: String,
+		headers: Map<String, String>,
+	): Int = withContext(Dispatchers.IO) {
+		val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+			requestMethod = "PUT"
+			doOutput = true
+			connectTimeout = 15_000
+			readTimeout = 25_000
+			setRequestProperty("Content-Type", contentType)
+			headers.forEach { (k, v) -> setRequestProperty(k, v) }
+		}
+		try {
+			conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+			val code = conn.responseCode
+			if (code !in 200..299) error("HTTP $code")
+			code
+		} finally {
+			conn.disconnect()
+		}
+	}
+
 	public actual suspend fun getBytes(url: String, headers: Map<String, String>): ByteArray? =
 		withContext(Dispatchers.IO) {
 			runCatching {

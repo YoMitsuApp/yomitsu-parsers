@@ -46,6 +46,40 @@ public actual object KmpHttpBridge {
 		return executeString(request)
 	}
 
+	public actual suspend fun putText(
+		url: String,
+		body: String,
+		contentType: String,
+		headers: Map<String, String>,
+	): Int = suspendCancellableCoroutine { cont ->
+		val nsUrl = NSURL.URLWithString(url)
+			?: run {
+				cont.resumeWithException(IllegalArgumentException("Invalid URL: $url"))
+				return@suspendCancellableCoroutine
+			}
+		val request = NSMutableURLRequest.requestWithURL(nsUrl).apply {
+			setHTTPMethod("PUT")
+			setValue(contentType, forHTTPHeaderField = "Content-Type")
+			headers.forEach { (k, v) -> setValue(v, forHTTPHeaderField = k) }
+			val bodyData = NSString.create(string = body).dataUsingEncoding(NSUTF8StringEncoding)
+			setHTTPBody(bodyData)
+		}
+		val task = NSURLSession.sharedSession.dataTaskWithRequest(request) { _, response, error ->
+			if (error != null) {
+				cont.resumeWithException(RuntimeException(error.localizedDescription))
+				return@dataTaskWithRequest
+			}
+			val status = (response as? NSHTTPURLResponse)?.statusCode?.toInt() ?: 200
+			if (status !in 200..299) {
+				cont.resumeWithException(RuntimeException("HTTP $status"))
+				return@dataTaskWithRequest
+			}
+			cont.resume(status)
+		}
+		cont.invokeOnCancellation { task.cancel() }
+		task.resume()
+	}
+
 	public actual suspend fun getBytes(url: String, headers: Map<String, String>): ByteArray? {
 		val nsUrl = NSURL.URLWithString(url) ?: return null
 		val request = NSMutableURLRequest.requestWithURL(nsUrl).apply {
