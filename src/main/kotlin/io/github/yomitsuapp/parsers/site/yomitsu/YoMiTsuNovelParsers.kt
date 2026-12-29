@@ -3,6 +3,7 @@ package io.github.yomitsuapp.parsers.site.yomitsu
 import io.github.yomitsuapp.parsers.MangaLoaderContext
 import io.github.yomitsuapp.parsers.MangaSourceParser
 import io.github.yomitsuapp.parsers.config.ConfigKey
+import io.github.yomitsuapp.parsers.core.NovelChapterCleaner
 import io.github.yomitsuapp.parsers.core.PagedMangaParser
 import io.github.yomitsuapp.parsers.model.ContentRating
 import io.github.yomitsuapp.parsers.model.ContentType
@@ -86,8 +87,11 @@ internal abstract class YoMiTsuNovelParserBase(
 					?: link.text()
 				).trim().nullIfEmpty() ?: return@mapNotNull null
 			val img = card.selectFirst("img")
-			val cover = img?.src() ?: img?.attrAsAbsoluteUrlOrNull("data-src")
-				?: img?.attrAsAbsoluteUrlOrNull("data-lazy-src")
+			val cover = listOfNotNull(
+				img?.attrAsAbsoluteUrlOrNull("data-src"),
+				img?.attrAsAbsoluteUrlOrNull("data-lazy-src"),
+				img?.src(),
+			).firstOrNull { !it.startsWith("data:", ignoreCase = true) }
 			Manga(
 				id = generateUid(relUrl),
 				title = title,
@@ -180,8 +184,8 @@ internal abstract class YoMiTsuNovelParserBase(
 		val absUrl = page.url.toAbsoluteUrl(domain)
 		val doc = webClient.httpGet(absUrl).parseHtml()
 		val bodyEl = doc.selectFirst(contentSelector)
-		val html = bodyEl?.toChapterHtml(absUrl)?.nullIfEmpty()
-			?: plainTextToHtml(doc.body().text())
+		val html = bodyEl?.let { NovelChapterCleaner.cleanElementToHtml(it, absUrl) }?.nullIfEmpty()
+			?: NovelChapterCleaner.plainTextToHtml(doc.body().text())
 		return context.htmlPageUrl(html)
 	}
 }
@@ -207,23 +211,90 @@ internal class SonicMtlParser(context: MangaLoaderContext) :
 
 @MangaSourceParser("NOVELBUDDY", "NovelBuddy", "en", ContentType.NOVEL)
 internal class NovelBuddyParser(context: MangaLoaderContext) :
-	YoMiTsuNovelParserBase(context, MangaParserSource.NOVELBUDDY, pageSize = 20) {
+	PagedMangaParser(context, MangaParserSource.NOVELBUDDY, pageSize = 24) {
 	override val configKeyDomain = ConfigKey.Domain("novelbuddy.me", "novelbuddy.com")
-	override val cardSelector = ".book-item, .manga-item, .section-item"
-	override val chapterSelector = ".chapter-list li a, #chapter-list a"
-	override val contentSelector = "#chapter__content, .chapter__content, .content-inner"
+	override val availableSortOrders: Set<SortOrder> = EnumSet.of(SortOrder.POPULARITY, SortOrder.UPDATED)
+	override val filterCapabilities = MangaListFilterCapabilities(isSearchSupported = true)
 
-	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+	override suspend fun getFilterOptions(): MangaListFilterOptions = MangaListFilterOptions(
+		availableStates = EnumSet.of(MangaState.ONGOING, MangaState.FINISHED),
+	)
+
+	override fun getRequestHeaders() = super.getRequestHeaders().newBuilder()
+		.set("Referer", "https://$domain/")
+		.build()
+
+	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
+		if (page > 1) return emptyList()
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) {
-			return "https://$domain/search?q=${q.replace(' ', '+')}&page=$page"
+		val apiUrl = if (!q.isNullOrEmpty()) {
+			"https://api.$domain/titles/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&limit=$pageSize"
+		} else {
+			"https://api.$domain/titles/search?top_views=day&limit=$pageSize"
 		}
-		val sort = when (order) {
-			SortOrder.UPDATED -> "latest"
-			SortOrder.NEWEST -> "new"
-			else -> "views"
+		val root = webClient.httpGet(apiUrl).parseJson()
+		val items = root.optJSONObject("data")?.optJSONArray("items") ?: return emptyList()
+		return (0 until items.length()).mapNotNull { i ->
+			val o = items.optJSONObject(i) ?: return@mapNotNull null
+			val urlPath = o.getStringOrNull("url")?.nullIfEmpty() ?: return@mapNotNull null
+			val title = o.getStringOrNull("name")?.nullIfEmpty() ?: return@mapNotNull null
+			val isAdult = o.optBoolean("is_adult", false) || o.optBoolean("isAdult", false)
+			val ratingRaw = o.optDouble("rating", 0.0)
+			val statusRaw = o.getStringOrNull("status")?.lowercase().orEmpty()
+			Manga(
+				id = generateUid(urlPath),
+				title = title,
+				altTitles = setOfNotNull(o.getStringOrNull("alt_name")),
+				url = urlPath,
+				publicUrl = "https://$domain$urlPath",
+				rating = if (ratingRaw > 0.0) (ratingRaw / 5.0).toFloat().coerceIn(0f, 1f) else RATING_UNKNOWN,
+				contentRating = if (isAdult) ContentRating.ADULT else ContentRating.SAFE,
+				coverUrl = o.getStringOrNull("cover"),
+				tags = emptySet(),
+				state = when {
+					statusRaw.contains("complet") -> MangaState.FINISHED
+					statusRaw.contains("ongoing") -> MangaState.ONGOING
+					else -> null
+				},
+				authors = emptySet(),
+				description = o.getStringOrNull("summary")?.let { NovelChapterCleaner.plainTextToHtml(it) },
+				source = source,
+			)
 		}
-		return "https://$domain/az-list?sort=$sort&page=$page"
+	}
+
+	override suspend fun getDetails(manga: Manga): Manga {
+		val titleId = manga.url.removePrefix("/titles/").substringBefore('-').substringBefore('/')
+		val root = webClient.httpGet("https://api.$domain/titles/$titleId/chapters").parseJson()
+		val chArr = root.optJSONObject("data")?.optJSONArray("chapters") ?: return manga
+		val chapters = (0 until chArr.length()).mapNotNull { i ->
+			val c = chArr.optJSONObject(i) ?: return@mapNotNull null
+			val chUrl = c.getStringOrNull("url")?.nullIfEmpty() ?: return@mapNotNull null
+			val num = c.optDouble("number", (i + 1).toDouble()).toFloat()
+			MangaChapter(
+				id = generateUid(chUrl),
+				title = c.getStringOrNull("name") ?: "Chapter $num",
+				number = num,
+				volume = 0,
+				url = chUrl,
+				scanlator = "NovelBuddy",
+				uploadDate = 0L,
+				branch = null,
+				source = source,
+			)
+		}.sortedBy { it.number }
+		return manga.copy(chapters = chapters)
+	}
+
+	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> = textPages(chapter, source)
+
+	override suspend fun getPageUrl(page: MangaPage): String {
+		val absUrl = page.url.toAbsoluteUrl(domain)
+		val doc = webClient.httpGet(absUrl).parseHtml()
+		val bodyEl = doc.selectFirst("#chapter__content, .chapter__content, .content-inner, main article, article")
+		val html = bodyEl?.let { NovelChapterCleaner.cleanElementToHtml(it, absUrl) }?.nullIfEmpty()
+			?: NovelChapterCleaner.plainTextToHtml(doc.select("p").joinToString("\n\n") { it.text() })
+		return context.htmlPageUrl(html)
 	}
 }
 
@@ -374,5 +445,389 @@ internal class OneNovelParser(context: MangaLoaderContext) :
 		val absUrl = if (page.url.startsWith("http")) page.url else page.url.toAbsoluteUrl(domain)
 		val text = webClient.httpGet(absUrl).body.string()
 		return context.htmlPageUrl(plainTextToHtml(text))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Live-Verified v5.3.1 Recovered Novel Parsers (NovelChapterCleaner-backed)
+// ---------------------------------------------------------------------------
+
+/**
+ * Qidian mobile SSR parser (`m.qidian.com`). Reads `vite-plugin-ssr_pageContext` JSON,
+ * falling back to JSON-LD and OpenGraph meta tags.
+ */
+@MangaSourceParser("QIDIAN", "Qidian", "zh", ContentType.NOVEL)
+internal class QidianParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.QIDIAN, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("m.qidian.com", "www.qidian.com")
+	override val cardSelector = ".book-li, .rank-list li, a[href*='/book/']"
+	override val chapterSelector = "a[href*='/chapter/']"
+	override val contentSelector = "main, .read-content, .chapter-content, article"
+
+	override fun getRequestHeaders() = super.getRequestHeaders().newBuilder()
+		.set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
+		.set("Referer", "https://$domain/")
+		.build()
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) {
+			return "https://$domain/search?kw=${java.net.URLEncoder.encode(q, "UTF-8")}&pageNum=$page"
+		}
+		return if (page <= 1) "https://$domain/rank/hotsales/" else "https://$domain/rank/hotsales/?pageNum=$page"
+	}
+
+	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
+		val doc = webClient.httpGet(buildListUrl(page, order, filter)).parseHtml()
+		val ssr = doc.selectFirst("script#vite-plugin-ssr_pageContext")?.data()
+		if (!ssr.isNullOrBlank()) {
+			val records = runCatching {
+				val root = org.json.JSONObject(ssr)
+				root.optJSONObject("pageContext")
+					?.optJSONObject("pageProps")
+					?.optJSONObject("pageData")
+					?.optJSONArray("records")
+			}.getOrNull()
+			if (records != null && records.length() > 0) {
+				val out = ArrayList<Manga>(records.length())
+				for (i in 0 until records.length()) {
+					val rec = records.optJSONObject(i) ?: continue
+					val bid = rec.opt("bid")?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+					val title = rec.getStringOrNull("bName") ?: continue
+					val author = rec.getStringOrNull("bAuth")
+					val desc = rec.getStringOrNull("desc")
+					val relUrl = "/book/$bid/"
+					out += Manga(
+						id = generateUid(relUrl),
+						title = title,
+						altTitles = emptySet(),
+						url = relUrl,
+						publicUrl = "https://$domain$relUrl",
+						rating = RATING_UNKNOWN,
+						contentRating = ContentRating.SAFE,
+						coverUrl = "https://bookcover.yuewen.com/qdbimg/349573/$bid/300",
+						tags = emptySet(),
+						state = MangaState.ONGOING,
+						authors = setOfNotNull(author),
+						description = desc,
+						source = source,
+					)
+				}
+				if (out.isNotEmpty()) return out
+			}
+		}
+		return parseCatalog(doc)
+	}
+
+	override suspend fun getDetails(manga: Manga): Manga {
+		val doc = webClient.httpGet(manga.url.toAbsoluteUrl(domain)).parseHtml()
+		val ssr = doc.selectFirst("script#vite-plugin-ssr_pageContext")?.data()
+		if (!ssr.isNullOrBlank()) {
+			val parsed = runCatching {
+				val root = org.json.JSONObject(ssr)
+				val data = root.optJSONObject("pageContext")?.optJSONObject("pageProps")?.optJSONObject("pageData")
+				val book = data?.optJSONObject("bookInfo")
+				if (book != null) {
+					val title = book.getStringOrNull("bookName") ?: manga.title
+					val author = book.getStringOrNull("authorName")
+					val desc = book.getStringOrNull("desc") ?: manga.description
+					val cover = book.getStringOrNull("bookCover")?.let {
+						if (it.startsWith("//")) "https:$it" else it
+					} ?: manga.coverUrl
+					manga.copy(
+						title = title,
+						authors = setOfNotNull(author).ifEmpty { manga.authors },
+						description = desc,
+						coverUrl = cover,
+						chapters = parseChapters(doc),
+					)
+				} else {
+					null
+				}
+			}.getOrNull()
+			if (parsed != null) return parsed
+		}
+		val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")?.nullIfEmpty()
+		val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content")?.nullIfEmpty()
+		val ogDesc = doc.selectFirst("meta[property=og:description], meta[name=description]")?.attr("content")?.nullIfEmpty()
+		return manga.copy(
+			title = ogTitle ?: manga.title,
+			coverUrl = ogImage ?: manga.coverUrl,
+			description = ogDesc ?: manga.description,
+			chapters = parseChapters(doc),
+		)
+	}
+}
+
+@MangaSourceParser("WUXIACLICK", "Wuxia.click", "en", ContentType.NOVEL)
+internal class WuxiaClickParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.WUXIACLICK, pageSize = 24) {
+	override val configKeyDomain = ConfigKey.Domain("wuxia.click")
+	override val cardSelector = "a.group.flex.flex-col[href^='/novel/'], a[href^='/novel/']"
+	override val chapterSelector = "a[href^='/chapter/']"
+	override val contentSelector = ".reader-frame, main article, article"
+	override val authorSelector = "main a[href^='/author/'], a[href^='/author/']"
+	override val stateSelector = "span.rounded-full, .status"
+	override val tagSelector = "a[href^='/category/'], .genres a"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&page=$page"
+		return "https://$domain/?page=$page"
+	}
+}
+
+@MangaSourceParser("NOVELFULL", "NovelFull", "en", ContentType.NOVEL)
+internal class NovelFullParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.NOVELFULL, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("novelfull.com")
+	override val cardSelector = ".list.list-truyen .row"
+	override val chapterSelector = "#list-chapter ul.list-chapter li a"
+	override val contentSelector = "#chapter-content"
+	override val authorSelector = ".col-truyen-main .info a[href^='/author/']"
+	override val stateSelector = ".col-truyen-main .info a[href^='/status/']"
+	override val tagSelector = ".col-truyen-main .info a[href^='/genre/']"
+	override val descSelector = ".col-truyen-main .desc .desc-text"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?keyword=${java.net.URLEncoder.encode(q, "UTF-8")}&page=$page"
+		val path = if (order == SortOrder.UPDATED) "latest-release-novel" else "hot-novel"
+		return "https://$domain/$path?page=$page"
+	}
+}
+
+@MangaSourceParser("ALLNOVEL", "AllNovel", "en", ContentType.NOVEL)
+internal class AllNovelParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.ALLNOVEL, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("novelfull.com", "allnovel.org")
+	override val cardSelector = ".list.list-truyen .row"
+	override val chapterSelector = "#list-chapter ul.list-chapter li a"
+	override val contentSelector = "#chapter-content"
+	override val authorSelector = ".col-truyen-main .info a[href^='/author/']"
+	override val stateSelector = ".col-truyen-main .info a[href^='/status/']"
+	override val tagSelector = ".col-truyen-main .info a[href^='/genre/']"
+	override val descSelector = ".col-truyen-main .desc .desc-text"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?keyword=${java.net.URLEncoder.encode(q, "UTF-8")}&page=$page"
+		return "https://$domain/hot-novel?page=$page"
+	}
+}
+
+@MangaSourceParser("READNOVELFULL", "ReadNovelFull", "en", ContentType.NOVEL)
+internal class ReadNovelFullParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.READNOVELFULL, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("readnovelfull.com")
+	override val cardSelector = ".list.list-novel .row, .list.list-truyen .row"
+	override val chapterSelector = "#list-chapter ul.list-chapter li a"
+	override val contentSelector = "#chr-content, #chapter-content"
+	override val authorSelector = ".info a[href*='/author/'], .info-meta a[href*='/author/']"
+	override val stateSelector = ".info a[href*='/status/'], .status"
+	override val tagSelector = ".info a[href*='/genre/'], .genres a"
+	override val descSelector = ".desc-text"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/novel-list/search?keyword=${java.net.URLEncoder.encode(q, "UTF-8")}&page=$page"
+		val path = if (order == SortOrder.UPDATED) "latest-release-novel" else "hot-novel"
+		return "https://$domain/novel-list/$path?page=$page"
+	}
+}
+
+@MangaSourceParser("FREEWEBNOVEL", "FreeWebNovel", "en", ContentType.NOVEL)
+internal class FreeWebNovelParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.FREEWEBNOVEL, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("freewebnovel.com")
+	override val cardSelector = ".col-content .li-row, .li-row"
+	override val chapterSelector = "#idData li a, .ul-list5 li a"
+	override val contentSelector = "#article"
+	override val authorSelector = ".m-book1 .txt a[href^='/author/'], a[href^='/author/']"
+	override val tagSelector = ".m-book1 .txt a[href^='/genre/'], a[href^='/genre/']"
+	override val descSelector = ".m-desc .inner, .inner"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search/?searchkey=${java.net.URLEncoder.encode(q, "UTF-8")}"
+		val sortPath = if (order == SortOrder.UPDATED) "latest-release-novel" else "most-popular"
+		return if (page <= 1) "https://$domain/sort/$sortPath" else "https://$domain/sort/$sortPath/$page"
+	}
+}
+
+@MangaSourceParser("LIBREAD", "LibRead", "en", ContentType.NOVEL)
+internal class LibReadParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.LIBREAD, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("libread.com")
+	override val cardSelector = ".ul-list1 .li-row, .col-content .li-row, .li-row"
+	override val chapterSelector = "#idData li a, .ul-list5 li a"
+	override val contentSelector = "#article"
+	override val authorSelector = "a[href*='/author/']"
+	override val tagSelector = "a[href*='/genre/']"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?searchkey=${java.net.URLEncoder.encode(q, "UTF-8")}"
+		val sortPath = if (order == SortOrder.UPDATED) "latest-release" else "most-popular"
+		return if (page <= 1) "https://$domain/sort/$sortPath" else "https://$domain/sort/$sortPath/$page"
+	}
+}
+
+@MangaSourceParser("FANMTL", "FanMTL", "en", ContentType.NOVEL)
+internal class FanMtlParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.FANMTL, pageSize = 30) {
+	override val configKeyDomain = ConfigKey.Domain("www.fanmtl.com", "fanmtl.com")
+	override val cardSelector = "ul.novel-list li.novel-item"
+	override val chapterSelector = "#chpagedlist a[href^='/novel/'], ul.chapter-list li a"
+	override val contentSelector = "section.page-in .chapter-content, .chapter-content"
+	override val authorSelector = "article#novel .author span[itemprop=author], [itemprop=author]"
+	override val stateSelector = ".header-stats span strong"
+	override val tagSelector = ".categories ul li a.property-item"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val zeroPage = (page - 1).coerceAtLeast(0)
+		val sort = when (order) {
+			SortOrder.UPDATED -> "lastdotime"
+			SortOrder.NEWEST -> "newstime"
+			else -> "onclick"
+		}
+		return "https://$domain/list/all/all-$sort-$zeroPage.html"
+	}
+}
+
+@MangaSourceParser("WUXIABOX", "WuxiaBox", "en", ContentType.NOVEL)
+internal class WuxiaBoxParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.WUXIABOX, pageSize = 30) {
+	override val configKeyDomain = ConfigKey.Domain("www.wuxiabox.com", "wuxiabox.com")
+	override val cardSelector = "ul.novel-list li.novel-item"
+	override val chapterSelector = "#chpagedlist a[href^='/novel/'], ul.chapter-list li a"
+	override val contentSelector = "section.page-in .chapter-content, .chapter-content"
+	override val authorSelector = "article#novel .author span[itemprop=author], [itemprop=author]"
+	override val stateSelector = ".header-stats span strong"
+	override val tagSelector = ".categories ul li a.property-item"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val zeroPage = (page - 1).coerceAtLeast(0)
+		val sort = when (order) {
+			SortOrder.UPDATED -> "lastdotime"
+			SortOrder.NEWEST -> "newstime"
+			else -> "onclick"
+		}
+		return "https://$domain/list/all/all-$sort-$zeroPage.html"
+	}
+}
+
+@MangaSourceParser("NOVELNICE", "NovelNice", "en", ContentType.NOVEL)
+internal class NovelNiceParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.NOVELNICE, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("novelnice.com")
+	override val cardSelector = "a[href^='/read/']"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&page=$page"
+		val sort = if (order == SortOrder.UPDATED) "latest" else "views"
+		return "https://$domain/novels?sort=$sort&page=$page"
+	}
+}
+
+@MangaSourceParser("MTLNOVELME", "MTLNovel.me", "en", ContentType.NOVEL)
+internal class MtlNovelMeParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.MTLNOVELME, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("mtlnovel.me")
+	override val cardSelector = ".novel-box, .novel-item"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&page=$page"
+		return "https://$domain/list/?page=$page"
+	}
+}
+
+@MangaSourceParser("MTLBOOKS", "MTLBooks", "en", ContentType.NOVEL)
+internal class MtlBooksParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.MTLBOOKS, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("mtlbooks.com")
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&page=$page"
+		return if (page <= 1) "https://$domain/" else "https://$domain/?page=$page"
+	}
+}
+
+@MangaSourceParser("LNMTL", "LNMTL", "en", ContentType.NOVEL)
+internal class LnMtlParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.LNMTL, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("lnmtl.com")
+	override val cardSelector = ".media, .novel-item, a[href*='/novel/']"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		return "https://$domain/novel?page=$page"
+	}
+}
+
+@MangaSourceParser("NOVELPIA", "Novelpia", "en", ContentType.NOVEL)
+internal class NovelpiaParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.NOVELPIA, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("fucknovelpia.com")
+	override val cardSelector = ".feed-item, a[href^='/novel/']"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		return if (page <= 1) "https://$domain/" else "https://$domain/?page=$page"
+	}
+}
+
+@MangaSourceParser("PAWREAD", "PawRead", "en", ContentType.NOVEL)
+internal class PawReadParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.PAWREAD, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("pawread.com")
+	override val cardSelector = ".list-comic, a[href*='/novel/']"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		return if (page <= 1) "https://$domain/" else "https://$domain/list/?page=$page"
+	}
+}
+
+@MangaSourceParser("READONLINEFREEBOOK", "ReadOnlineFreeBook", "en", ContentType.NOVEL)
+internal class ReadOnlineFreeBookParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.READONLINEFREEBOOK, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("readonlinefreebook.com")
+	override val cardSelector = ".list-item, .item"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&page=$page"
+		return if (page <= 1) "https://$domain/" else "https://$domain/?page=$page"
+	}
+}
+
+@MangaSourceParser("HIRAETH", "Hiraeth Translation", "en", ContentType.NOVEL)
+internal class HiraethParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.HIRAETH, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("hiraethtranslation.com")
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) {
+			return "https://$domain/page/$page/?s=${q.replace(' ', '+')}&post_type=wp-manga"
+		}
+		val sort = when (order) {
+			SortOrder.UPDATED -> "latest"
+			SortOrder.NEWEST -> "new-manga"
+			else -> "views"
+		}
+		return "https://$domain/novel/page/$page/?m_orderby=$sort"
+	}
+}
+
+@MangaSourceParser("NOBADNOVEL", "NoBadNovel", "en", ContentType.NOVEL)
+internal class NoBadNovelParser(context: MangaLoaderContext) :
+	YoMiTsuNovelParserBase(context, MangaParserSource.NOBADNOVEL, pageSize = 20) {
+	override val configKeyDomain = ConfigKey.Domain("www.nobadnovel.com", "nobadnovel.com")
+	override val cardSelector = "h4 a[href^='/series/'], a[href^='/series/']"
+
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		return "https://$domain/series/page/$page"
 	}
 }

@@ -32,6 +32,7 @@ val testSourcesProperty = providers.gradleProperty("testSources")
 
 tasks.test {
     useJUnitPlatform()
+    System.getProperty("v531.live")?.let { systemProperty("v531.live", it) }
     if (testSourcesProperty.isPresent) {
         val testSources = testSourcesProperty.get()
         doFirst {
@@ -148,6 +149,13 @@ dependencies {
     implementation(libs.androidx.collection)
     api(libs.jsoup)
 
+    api(project(":yomitsu-parsers-core"))
+    api(project(":yomitsu-sources-comic"))
+    api(project(":yomitsu-sources-novel"))
+    api(project(":yomitsu-sources-anime"))
+    api(project(":yomitsu-sources-donghua"))
+    api(project(":yomitsu-sources-drama"))
+
     ksp(project(":yomitsu-parsers-ksp"))
 
     testImplementation(contract.output)
@@ -174,10 +182,24 @@ val bundleMinSdk = 26
 
 // The libraries a bundle is built with and finds in the application. Not those that are only annotations, and not
 // org.json, of which Android has its own.
+val modularProjects = listOf(
+    ":yomitsu-parsers-core",
+    ":yomitsu-sources-comic",
+    ":yomitsu-sources-novel",
+    ":yomitsu-sources-anime",
+    ":yomitsu-sources-donghua",
+    ":yomitsu-sources-drama",
+)
+
 val bundleLibraries = configurations.runtimeClasspath.map { classpath ->
     classpath.resolvedConfiguration.resolvedArtifacts
         .map { it.moduleVersion.id }
-        .filterNot { it.group == "org.json" || it.group == "org.jetbrains" || it.group == "androidx.annotation" }
+        .filterNot {
+            it.group == "org.json" ||
+                it.group == "org.jetbrains" ||
+                it.group == "androidx.annotation" ||
+                it.group == "io.github.yomitsuapp"
+        }
         .map { "${it.group}:${it.name}:${it.version}" }
 }
 
@@ -226,7 +248,13 @@ val contractJar by tasks.registering(Jar::class) {
 val parsersBundleJar by tasks.registering(Jar::class) {
     archiveClassifier.set("bundle-classes")
     from(sourceSets.main.get().output)
+    modularProjects.forEach { path ->
+        val jarTask = project(path).tasks.named<Jar>("jar")
+        dependsOn(jarTask)
+        from(jarTask.map { zipTree(it.archiveFile) })
+    }
     exclude("META-INF/**")
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     includeEmptyDirs = false
 }
 

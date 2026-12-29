@@ -3,7 +3,9 @@ package io.github.yomitsuapp.parsers.site.yomitsu
 import io.github.yomitsuapp.parsers.MangaLoaderContext
 import io.github.yomitsuapp.parsers.MangaSourceParser
 import io.github.yomitsuapp.parsers.config.ConfigKey
+import io.github.yomitsuapp.parsers.core.DownloadLinkExtractor
 import io.github.yomitsuapp.parsers.core.PagedMangaParser
+import io.github.yomitsuapp.parsers.core.StreamExtractor
 import io.github.yomitsuapp.parsers.model.ContentRating
 import io.github.yomitsuapp.parsers.model.ContentType
 import io.github.yomitsuapp.parsers.model.Manga
@@ -94,8 +96,12 @@ internal abstract class YoMiTsuStreamingParserBase(
 					?: link.text()
 				).trim().nullIfEmpty() ?: return@mapNotNull null
 			val img = card.selectFirst("img")
-			val cover = img?.src() ?: img?.attrAsAbsoluteUrlOrNull("data-src")
-				?: img?.attrAsAbsoluteUrlOrNull("data-lazy-src")
+			val cover = listOfNotNull(
+				img?.attrAsAbsoluteUrlOrNull("data-src"),
+				img?.attrAsAbsoluteUrlOrNull("data-lazy-src"),
+				img?.attrAsAbsoluteUrlOrNull("data-original"),
+				img?.src(),
+			).firstOrNull { !it.startsWith("data:", ignoreCase = true) }
 			Manga(
 				id = generateUid(relUrl),
 				title = title,
@@ -155,7 +161,11 @@ internal abstract class YoMiTsuStreamingParserBase(
 		val desc = doc.selectFirst(descSelector)?.text()?.trim()?.nullIfEmpty() ?: manga.description
 		val cover = doc.selectFirst(".thumb img, .poster img, meta[property=og:image]")?.let { el ->
 			if (el.tagName() == "meta") el.attr("content").nullIfEmpty()
-			else el.src() ?: el.attrAsAbsoluteUrlOrNull("data-src")
+			else listOfNotNull(
+				el.attrAsAbsoluteUrlOrNull("data-src"),
+				el.attrAsAbsoluteUrlOrNull("data-lazy-src"),
+				el.src(),
+			).firstOrNull { !it.startsWith("data:", ignoreCase = true) }
 		} ?: manga.coverUrl
 		val episodes = parseEpisodes(doc)
 		return manga.copy(
@@ -207,91 +217,35 @@ internal abstract class YoMiTsuStreamingParserBase(
 		val absUrl = chapter.url.toAbsoluteUrl(domain)
 		val doc = fetchWithMirrorFallback(absUrl)
 		val streams = linkedMapOf<String, String>() // URL -> exact website server label
-		val downloads = linkedMapOf<String, String>() // URL -> exact download link label
-
-		fun addStream(url: String, label: String?) {
-			if (!url.startsWith("http") || url.contains("ads", true) || url.endsWith("video=")) return
-			val cleanLabel = label?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
-				?: formatHostServerFallback(url)
-			// Prefer a real website label over an auto-generated fallback if already seen
-			val existing = streams[url]
-			if (existing == null || (label != null && existing.endsWith("Mirror"))) {
-				streams[url] = cleanLabel
-			}
+		val extracted = StreamExtractor.extractStreams(doc, absUrl, originReferer = "https://$domain/")
+		extracted.forEach { s ->
+			streams.putIfAbsent(s.url, s.label)
 		}
 
-		// 1. Direct iframe embed players
-		doc.select("iframe[src], iframe[data-src], [data-video], [data-embed]").forEach { el ->
-			val label = el.attr("title").ifBlank { el.attr("data-name") }.ifBlank { el.attr("aria-label") }.nullIfEmpty()
-			val candidates = listOf(
-				el.attrAsAbsoluteUrlOrNull("src"),
-				el.attrAsAbsoluteUrlOrNull("data-src"),
-				el.attrAsAbsoluteUrlOrNull("data-video"),
-				el.attrAsAbsoluteUrlOrNull("data-embed"),
-			)
-			candidates.forEach { src ->
-				if (!src.isNullOrBlank()) addStream(src, label)
-			}
+		// Download section mirrors (surfaced via "dl:" prefix to Watch Screen Download Pill)
+		val downloads = linkedMapOf<String, String>()
+		DownloadLinkExtractor.extractDownloads(doc, absUrl, maxLinks = 16).forEach { dl ->
+			downloads.putIfAbsent(dl.url, dl.label)
 		}
 
-		// 2. Decode base64 <option value="PGlmcmFtZ..."> mirror servers (AnimeXin / Donghua WordPress) preserving exact <option> text!
-		// Supports both https:// and protocol-relative //ok.ru/... URLs
-		val srcAttrRegex = Regex("""src\s*=\s*["']((?:https?:)?//[^"']+)["']""", RegexOption.IGNORE_CASE)
-		doc.select("select.mirror option[value], option[value]").forEach { opt ->
-			val rawVal = opt.attr("value").trim()
-			val optLabel = opt.text().replace(Regex("\\s+"), " ").trim().nullIfEmpty()
-			if (rawVal.length >= 24 && !rawVal.startsWith("http")) {
-				val decoded = runCatching {
-					String(Base64.getDecoder().decode(rawVal), Charsets.UTF_8)
-				}.getOrNull()
-				if (!decoded.isNullOrBlank()) {
-					srcAttrRegex.findAll(decoded).forEach { m ->
-						val rawUrl = m.groupValues[1]
-						val normalized = if (rawUrl.startsWith("//")) "https:$rawUrl" else rawUrl
-						addStream(normalized, optLabel)
-					}
-				}
-			} else if (rawVal.startsWith("http") || rawVal.startsWith("//")) {
-				val normalized = if (rawVal.startsWith("//")) "https:$rawVal" else rawVal
-				addStream(normalized, optLabel)
-			}
-		}
-
-		// 3. Direct <source src> and JS .m3u8 / .mp4 streams
-		doc.select("video source[src], source[src]").forEach { srcEl ->
-			val label = srcEl.attr("label").ifBlank { srcEl.attr("data-res") }.nullIfEmpty()
-			srcEl.attrAsAbsoluteUrlOrNull("src")?.let { addStream(it, label) }
-		}
-		Regex("""https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
-			.findAll(doc.outerHtml())
-			.forEach { addStream(it.value, null) }
-
-		// 4. Download section mirrors (surfaced via "dl:" prefix to Watch Screen Download Pill)
-		doc.select(".soraurlx a[href], .dlbox a[href], .download a[href], .mctnx a[href], a[href*=\"download\"], a[href*=\"mediafire\"], a[href*=\"mega.nz\"], a[href*=\"pixeldrain\"], a[href*=\"gofile\"], a[href*=\"drive.google\"], a[href*=\"terabox\"]")
-			.forEach { a ->
-				val href = a.attrAsAbsoluteUrlOrNull("href")
-				if (!href.isNullOrBlank() && href.startsWith("http")) {
-					val dlLabel = a.text().replace(Regex("\\s+"), " ").trim().nullIfEmpty()
-						?: formatHostServerFallback(href)
-					downloads.putIfAbsent(href, dlLabel)
-				}
-			}
-
-		if (streams.isEmpty()) streams[absUrl] = formatHostServerFallback(absUrl)
+		if (streams.isEmpty()) streams[absUrl] = StreamExtractor.formatHostLabel(absUrl)
 		// Unwrap direct .m3u8/.mp4 streams from up to 3 top embed iframes for native Media3 playback,
 		// inheriting the parent website's exact <option> label!
 		val directStreams = linkedMapOf<String, String>()
-		val embedRegex = Regex("""https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
 		for ((candidate, label) in streams.entries.take(3)) {
-			val lower = candidate.lowercase()
-			if (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".webm")) {
+			if (StreamExtractor.isDirectMediaUrl(candidate)) {
 				directStreams[candidate] = label
 				continue
 			}
 			runCatching {
 				val embedHtml = webClient.httpGet(candidate).use { it.body.string() }
-				embedRegex.find(embedHtml)?.value?.replace("\\/", "/")?.let { unwrapped ->
-					directStreams.putIfAbsent(unwrapped, label)
+				StreamExtractor.unwrapEmbedHtml(
+					html = embedHtml,
+					embedUrl = candidate,
+					parentLabel = label,
+					parentReferer = absUrl,
+				).firstOrNull()?.let { unwrapped ->
+					directStreams.putIfAbsent(unwrapped.url, unwrapped.label)
 				}
 			}
 		}
@@ -302,7 +256,7 @@ internal abstract class YoMiTsuStreamingParserBase(
 		streams.entries.filterNot { it.key in directStreams }.forEach { (s, label) ->
 			out += MangaPage(id = generateUid(s), url = s, preview = label, source = source)
 		}
-		downloads.entries.take(12).forEach { (d, label) ->
+		downloads.entries.take(16).forEach { (d, label) ->
 			out += MangaPage(id = generateUid("dl:$d"), url = "dl:$d", preview = label, source = source)
 		}
 		return out
@@ -504,8 +458,13 @@ internal class DonghuaWorldParser(context: MangaLoaderContext) :
 		} else {
 			"https://$domain/api/series/popular?tab=weekly&limit=$pageSize&page=$page"
 		}
-		val json = webClient.httpGet(url).parseJson()
-		val arr = json.optJSONArray("data") ?: json.optJSONArray("series") ?: return emptyList()
+		val raw = webClient.httpGet(url).use { it.body.string() }.trimStart()
+		val arr = if (raw.startsWith("[")) {
+			JSONArray(raw)
+		} else {
+			val json = JSONObject(raw)
+			json.optJSONArray("data") ?: json.optJSONArray("series") ?: return emptyList()
+		}
 		return (0 until arr.length()).mapNotNull { i ->
 			val o = arr.optJSONObject(i) ?: return@mapNotNull null
 			val slug = o.getStringOrNull("slug") ?: o.getStringOrNull("id") ?: return@mapNotNull null
@@ -692,15 +651,137 @@ internal class AnimeCubeParser(context: MangaLoaderContext) :
 	}
 }
 
-@MangaSourceParser("ANIMEKILL", "AnimeKill", "en", ContentType.ANIME)
+@MangaSourceParser("ANIMEKILL", "AnimeKill", "en", ContentType.DONGHUA)
 internal class AnimeKillParser(context: MangaLoaderContext) :
-	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMEKILL) {
+	PagedMangaParser(context, MangaParserSource.ANIMEKILL, pageSize = 24) {
 	override val configKeyDomain = ConfigKey.Domain("animekill.com")
-	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+	override val availableSortOrders: Set<SortOrder> = EnumSet.of(SortOrder.POPULARITY, SortOrder.UPDATED)
+	override val filterCapabilities = MangaListFilterCapabilities(isSearchSupported = true)
+
+	override suspend fun getFilterOptions(): MangaListFilterOptions = MangaListFilterOptions(
+		availableStates = EnumSet.of(MangaState.ONGOING, MangaState.FINISHED),
+	)
+
+	override fun getRequestHeaders() = super.getRequestHeaders().newBuilder()
+		.set("User-Agent", MOBILE_CHROME_UA)
+		.set("Referer", "https://$domain/")
+		.build()
+
+	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
+		if (page > 1) return emptyList()
 		val q = filter.query?.trim()
-		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
-		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+		val items: JSONArray = if (!q.isNullOrEmpty()) {
+			val root = webClient.httpGet("https://$domain/api/data/search?q=${encodeQuery(q)}&limit=24").parseJson()
+			root.optJSONObject("data")?.optJSONArray("results") ?: JSONArray()
+		} else {
+			val root = webClient.httpGet("https://$domain/api/data/home").parseJson()
+			when (order) {
+				SortOrder.UPDATED -> root.optJSONArray("recentUpdate3D") ?: root.optJSONArray("recentUpdate2D")
+				else -> root.optJSONArray("popularAnime") ?: root.optJSONArray("topBannerAnime")
+			} ?: JSONArray()
+		}
+		return (0 until items.length()).mapNotNull { idx ->
+			val o = items.optJSONObject(idx) ?: return@mapNotNull null
+			val slug = o.getStringOrNull("slug") ?: o.getStringOrNull("anime_id") ?: return@mapNotNull null
+			val title = o.getStringOrNull("name") ?: o.getStringOrNull("title") ?: slug
+			val poster = (o.getStringOrNull("small_poster") ?: o.getStringOrNull("image") ?: o.getStringOrNull("large_poster"))
+				?.let { if (it.startsWith("http")) it else "https://$domain$it" }
+			val rel = "/anime/$slug"
+			val statusRaw = o.getStringOrNull("status")?.lowercase().orEmpty()
+			val state = when {
+				statusRaw.contains("complet") -> MangaState.FINISHED
+				statusRaw.contains("ongoing") || statusRaw.contains("air") -> MangaState.ONGOING
+				else -> null
+			}
+			val genres = o.optJSONArray("genres")?.let { arr ->
+				(0 until arr.length()).mapNotNullTo(linkedSetOf()) { gi ->
+					arr.optString(gi).trim().nullIfEmpty()?.let { g ->
+						MangaTag(title = g, key = g.lowercase().replace(' ', '-'), source = source)
+					}
+				}
+			}.orEmpty()
+			Manga(
+				id = generateUid(rel),
+				title = title,
+				altTitles = setOfNotNull(o.getStringOrNull("synonyms")),
+				url = rel,
+				publicUrl = "https://$domain$rel",
+				rating = o.optDouble("score", 0.0).takeIf { it > 0.0 }?.div(10.0)?.toFloat()?.coerceIn(0f, 1f) ?: RATING_UNKNOWN,
+				contentRating = ContentRating.SAFE,
+				coverUrl = poster,
+				tags = genres,
+				state = state,
+				authors = emptySet(),
+				description = o.getStringOrNull("description"),
+				source = source,
+			)
+		}
 	}
+
+	override suspend fun getDetails(manga: Manga): Manga {
+		val slug = manga.url.substringAfterLast('/').trim('/')
+		val root = webClient.httpGet("https://$domain/api/data/anime/$slug").parseJson()
+		val anime = root.optJSONObject("anime")
+		val epArr = root.optJSONArray("episodeNumbers")
+		val chapters = if (epArr != null && epArr.length() > 0) {
+			(0 until epArr.length()).mapNotNull { i ->
+				val epStr = epArr.opt(i)?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+				val epNum = epStr.toFloatOrNull() ?: (i + 1).toFloat()
+				val epUrl = "/api/data/parser/$slug/$epStr"
+				MangaChapter(
+					id = generateUid(epUrl),
+					title = "Episode $epStr",
+					number = epNum,
+					volume = 0,
+					url = epUrl,
+					scanlator = "AnimeKill",
+					uploadDate = 0L,
+					branch = null,
+					source = source,
+				)
+			}.sortedBy { it.number }
+		} else {
+			val total = root.optInt("totalEpisodes", root.optInt("maxEpisode", 0))
+			(1..total.coerceAtLeast(0)).map { ep ->
+				val epUrl = "/api/data/parser/$slug/$ep"
+				MangaChapter(
+					id = generateUid(epUrl),
+					title = "Episode $ep",
+					number = ep.toFloat(),
+					volume = 0,
+					url = epUrl,
+					scanlator = "AnimeKill",
+					uploadDate = 0L,
+					branch = null,
+					source = source,
+				)
+			}
+		}
+		return manga.copy(
+			title = anime?.getStringOrNull("name") ?: manga.title,
+			description = anime?.getStringOrNull("description") ?: manga.description,
+			chapters = chapters,
+		)
+	}
+
+	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> {
+		val absUrl = chapter.url.toAbsoluteUrl(domain)
+		val root = webClient.httpGet(absUrl).parseJson()
+		val arr = root.optJSONArray("data") ?: return emptyList()
+		val out = mutableListOf<MangaPage>()
+		val seen = hashSetOf<String>()
+		for (i in 0 until arr.length()) {
+			val o = arr.optJSONObject(i) ?: continue
+			val streamUrl = o.getStringOrNull("decodeUrl")?.trim()?.takeIf { it.startsWith("http") } ?: continue
+			if (!seen.add(streamUrl)) continue
+			val label = o.getStringOrNull("serverName")?.trim()?.takeIf { it.isNotEmpty() }
+				?: StreamExtractor.formatHostLabel(streamUrl)
+			out += MangaPage(id = generateUid(streamUrl), url = streamUrl, preview = label, source = source)
+		}
+		return out
+	}
+
+	override suspend fun getPageUrl(page: MangaPage): String = page.url
 }
 
 // ---------------------------------------------------------------------------
@@ -831,11 +912,12 @@ internal class AsianLoadParser(context: MangaLoaderContext) :
 @MangaSourceParser("DRAMANICE", "DramaNice", "en", ContentType.DRAMA)
 internal class DramaNiceParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.DRAMANICE) {
-	override val configKeyDomain = ConfigKey.Domain("dramanice.cyou")
+	override val configKeyDomain = ConfigKey.Domain("dramanice.cl", "dramanice.cyou")
+	override val cardSelector = "article.bs, .listupd article, .item, a[href*='/drama/']"
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
-		return "https://$domain/popular-dramas/"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
 	}
 }
 
@@ -843,10 +925,37 @@ internal class DramaNiceParser(context: MangaLoaderContext) :
 internal class KissAsiaParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.KISSASIA) {
 	override val configKeyDomain = ConfigKey.Domain("kissasia.cam")
+	override val cardSelector = "article.item.tvshows, article.item"
+	override val descSelector = "#info .wp-content .dp-synopsis-body p, .wp-content p, [itemprop=description]"
+	override val tagSelector = ".sheader .sgeneros a, .genres a"
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
 		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+
+	override fun parseEpisodes(doc: Document): List<MangaChapter> {
+		val base = super.parseEpisodes(doc)
+		if (base.isNotEmpty()) return base
+		val buttons = doc.select(".episode-list[data-sbvp-list] button.episode-item")
+		val canonical = doc.selectFirst("link[rel=canonical]")?.attr("href")
+			?.substringAfter(domain)?.ifBlank { null } ?: ""
+		return buttons.mapChapters { idx, btn ->
+			val epNum = btn.attr("data-ep").toFloatOrNull() ?: (idx + 1).toFloat()
+			val epLabel = btn.text().replace(Regex("\\s+"), " ").trim().ifBlank { "Episode ${idx + 1}" }
+			val epUrl = if (canonical.isNotEmpty()) "$canonical?ep=${epNum.toInt()}" else "?ep=${epNum.toInt()}"
+			MangaChapter(
+				id = generateUid(epUrl),
+				title = epLabel,
+				number = epNum,
+				volume = 0,
+				url = epUrl,
+				scanlator = source.title,
+				uploadDate = 0L,
+				branch = null,
+				source = source,
+			)
+		}
 	}
 }
 
@@ -865,6 +974,7 @@ internal class KissBaeParser(context: MangaLoaderContext) :
 internal class KShow123Parser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.KSHOW123) {
 	override val configKeyDomain = ConfigKey.Domain("kshow123.tv")
+	override val cardSelector = "article.bs, .item, .list-drama li, a[href*='/show/']"
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/search/${encodeQuery(q)}/"
@@ -886,7 +996,8 @@ internal class OneTouchTvParser(context: MangaLoaderContext) :
 @MangaSourceParser("ONLYKDRAMA", "OnlyKDrama", "en", ContentType.DRAMA)
 internal class OnlyKDramaParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.ONLYKDRAMA) {
-	override val configKeyDomain = ConfigKey.Domain("onlykdrama.love")
+	override val configKeyDomain = ConfigKey.Domain("onlykdrama.love", "onlykdrama.top")
+	override val cardSelector = "article.bs, article.item, .item, a[href*='/drama/']"
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
@@ -919,7 +1030,7 @@ internal class DramaHqParser(context: MangaLoaderContext) :
 @MangaSourceParser("MKVDRAMA", "MKVDrama", "en", ContentType.DRAMA)
 internal class MkvDramaParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.MKVDRAMA) {
-	override val configKeyDomain = ConfigKey.Domain("mkvdrama.org", "mkvdrama.me", "mkvdrama.net")
+	override val configKeyDomain = ConfigKey.Domain("mkvdrama.net", "mkvdrama.org", "mkvdrama.me")
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
@@ -953,6 +1064,119 @@ internal class AnimeLoadsParser(context: MangaLoaderContext) :
 internal class DonghuaNationParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.DONGHUANATION) {
 	override val configKeyDomain = ConfigKey.Domain("donghuanation.com", "donghuanation.net", "donghuanation.org")
+	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
+		val q = filter.query?.trim()
+		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
+		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+}
+
+@MangaSourceParser("ANILISTDONGHUA", "AniList Donghua", "zh", ContentType.DONGHUA)
+internal class AniListDonghuaParser(context: MangaLoaderContext) :
+	PagedMangaParser(context, MangaParserSource.ANILISTDONGHUA, pageSize = 24) {
+	override val configKeyDomain = ConfigKey.Domain("graphql.anilist.co")
+	override val availableSortOrders: Set<SortOrder> = EnumSet.of(SortOrder.POPULARITY, SortOrder.UPDATED, SortOrder.RATING)
+	override val filterCapabilities = MangaListFilterCapabilities(isSearchSupported = true)
+
+	override suspend fun getFilterOptions(): MangaListFilterOptions = MangaListFilterOptions(
+		availableStates = EnumSet.of(MangaState.ONGOING, MangaState.FINISHED, MangaState.UPCOMING),
+	)
+
+	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
+		val sort = when (order) {
+			SortOrder.UPDATED -> "UPDATED_AT_DESC"
+			SortOrder.RATING -> "SCORE_DESC"
+			else -> "POPULARITY_DESC"
+		}
+		val searchClause = if (!filter.query.isNullOrBlank()) ", search: \"${filter.query!!.replace("\"", "")}\"" else ""
+		val query = """
+			query {
+			  Page(page: $page, perPage: $pageSize) {
+			    media(type: ANIME, countryOfOrigin: CN, sort: $sort$searchClause) {
+			      id title { english romaji } coverImage { large } status averageScore description(asHtml: false)
+			      episodes genres studios(isMain: true) { nodes { name } }
+			    }
+			  }
+			}
+		""".trimIndent()
+		val resp = webClient.httpPost("https://$domain", JSONObject().put("query", query)).parseJson()
+		val media = resp.optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return emptyList()
+		return (0 until media.length()).mapNotNull { i ->
+			val m = media.optJSONObject(i) ?: return@mapNotNull null
+			val id = m.optInt("id", 0)
+			if (id <= 0) return@mapNotNull null
+			val titleObj = m.optJSONObject("title")
+			val title = titleObj?.getStringOrNull("english") ?: titleObj?.getStringOrNull("romaji") ?: "Donghua #$id"
+			val status = when (m.getStringOrNull("status")) {
+				"FINISHED" -> MangaState.FINISHED
+				"NOT_YET_RELEASED" -> MangaState.UPCOMING
+				else -> MangaState.ONGOING
+			}
+			val studios = m.optJSONObject("studios")?.optJSONArray("nodes")?.let { arr ->
+				(0 until arr.length()).mapNotNull { idx -> arr.optJSONObject(idx)?.getStringOrNull("name") }.toSet()
+			} ?: emptySet()
+			val tags = m.optJSONArray("genres")?.let { arr ->
+				(0 until arr.length()).mapNotNullTo(linkedSetOf()) { idx ->
+					val g = arr.optString(idx).nullIfEmpty() ?: return@mapNotNullTo null
+					MangaTag(title = g, key = g.lowercase(), source = source)
+				}
+			} ?: emptySet()
+			val score = m.optInt("averageScore", 0)
+			Manga(
+				id = generateUid("/donghua/$id"),
+				title = title,
+				altTitles = emptySet(),
+				url = "/anime/$id",
+				publicUrl = "https://anilist.co/anime/$id",
+				rating = if (score > 0) (score / 100f).coerceIn(0f, 1f) else RATING_UNKNOWN,
+				contentRating = ContentRating.SAFE,
+				coverUrl = m.optJSONObject("coverImage")?.getStringOrNull("large"),
+				tags = tags,
+				state = status,
+				authors = studios,
+				description = m.getStringOrNull("description"),
+				source = source,
+			)
+		}
+	}
+
+	override suspend fun getDetails(manga: Manga): Manga {
+		val id = manga.url.substringAfterLast('/').toIntOrNull() ?: return manga
+		val query = "query { Media(id: $id, type: ANIME) { episodes nextAiringEpisode { episode } description(asHtml: false) } }"
+		val resp = webClient.httpPost("https://$domain", JSONObject().put("query", query)).parseJson()
+		val media = resp.optJSONObject("data")?.optJSONObject("Media") ?: return manga
+		val totalEps = media.optInt("episodes", 0).takeIf { it > 0 }
+			?: (media.optJSONObject("nextAiringEpisode")?.optInt("episode", 1)?.minus(1) ?: 0)
+		val chapters = (1..totalEps.coerceAtLeast(0)).map { ep ->
+			val epUrl = "/anime/$id/ep/$ep"
+			MangaChapter(
+				id = generateUid(epUrl),
+				title = "Episode $ep",
+				number = ep.toFloat(),
+				volume = 0,
+				url = epUrl,
+				scanlator = "AniList Donghua",
+				uploadDate = 0L,
+				branch = null,
+				source = source,
+			)
+		}
+		return manga.copy(
+			description = media.getStringOrNull("description") ?: manga.description,
+			chapters = chapters,
+		)
+	}
+
+	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> =
+		listOf(MangaPage(id = generateUid(chapter.url), url = "https://anilist.co${chapter.url}", preview = null, source = source))
+
+	override suspend fun getPageUrl(page: MangaPage): String = page.url
+}
+
+@MangaSourceParser("MYASIANTV", "MyAsianTV", "en", ContentType.DRAMA)
+internal class MyAsianTvParser(context: MangaLoaderContext) :
+	YoMiTsuStreamingParserBase(context, MangaParserSource.MYASIANTV) {
+	override val configKeyDomain = ConfigKey.Domain("myasiantv.here", "myasiantv.ac")
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encodeQuery(q)}"
