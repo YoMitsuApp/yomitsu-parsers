@@ -454,33 +454,90 @@ internal class OneNovelParser(context: MangaLoaderContext) :
 // ---------------------------------------------------------------------------
 
 /**
- * Qidian mobile SSR parser (`m.qidian.com`). Reads `vite-plugin-ssr_pageContext` JSON,
- * falling back to JSON-LD and OpenGraph meta tags.
+ * Qidian dual SSR/Desktop parser (`m.qidian.com` & `www.qidian.com`).
+ *
+ * Reads `vite-plugin-ssr_pageContext` JSON on mobile SSR pages (`rank/`, `category/catid{N}/`,
+ * `search`, `/book/<id>/`, `/book/<id>/catalog/`, `/chapter/<bid>/<cid>/`) and seamlessly falls
+ * back to live-verified desktop `www.qidian.com` HTML selectors (`ul.book-img-text li`,
+ * `#result-list li`, `.volume-wrap .volume`, and `main.content p > span.content-text` excluding
+ * paragraph comment counters).
  */
 @MangaSourceParser("QIDIAN", "Qidian", "zh", ContentType.NOVEL)
 internal class QidianParser(context: MangaLoaderContext) :
 	YoMiTsuNovelParserBase(context, MangaParserSource.QIDIAN, pageSize = 20) {
 	override val configKeyDomain = ConfigKey.Domain("m.qidian.com", "www.qidian.com")
-	override val cardSelector = ".book-li, .rank-list li, a[href*='/book/']"
-	override val chapterSelector = "a[href*='/chapter/']"
-	override val contentSelector = "main, .read-content, .chapter-content, article"
+	override val availableSortOrders: Set<SortOrder> = EnumSet.of(
+		SortOrder.POPULARITY,
+		SortOrder.RATING,
+		SortOrder.UPDATED,
+		SortOrder.NEWEST,
+	)
+	override val filterCapabilities = MangaListFilterCapabilities(
+		isSearchSupported = true,
+		isMultipleTagsSupported = false,
+	)
+	override val cardSelector = "ul.book-img-text li, #result-list li, .book-li, .rank-list li, a[href*='/book/']"
+	override val chapterSelector = ".volume-wrap .volume ul.cf li h2.book_name a, a[href*='/chapter/']"
+	override val contentSelector = "main.content, main, .read-content, .chapter-content, article"
 
 	override fun getRequestHeaders() = super.getRequestHeaders().newBuilder()
 		.set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
 		.set("Referer", "https://$domain/")
 		.build()
 
+	override suspend fun getFilterOptions(): MangaListFilterOptions {
+		val categories = linkedSetOf(
+			MangaTag("玄幻 (Xuanhuan)", "21", source),
+			MangaTag("奇幻 (Fantasy)", "1", source),
+			MangaTag("武侠 (Wuxia)", "2", source),
+			MangaTag("仙侠 (Xianxia)", "22", source),
+			MangaTag("都市 (Urban)", "4", source),
+			MangaTag("现实 (Reality)", "15", source),
+			MangaTag("军事 (Military)", "6", source),
+			MangaTag("历史 (History)", "5", source),
+			MangaTag("游戏 (Games)", "7", source),
+			MangaTag("科幻 (Sci-Fi)", "9", source),
+			MangaTag("悬疑 (Mystery)", "10", source),
+			MangaTag("轻小说 (Light Novel)", "12", source),
+		)
+		return MangaListFilterOptions(
+			availableTags = categories,
+			availableStates = EnumSet.of(MangaState.ONGOING, MangaState.FINISHED),
+		)
+	}
+
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) {
-			return "https://$domain/search?kw=${java.net.URLEncoder.encode(q, "UTF-8")}&pageNum=$page"
+			val enc = java.net.URLEncoder.encode(q, "UTF-8")
+			return if (domain.startsWith("www.")) {
+				if (page <= 1) "https://$domain/so/$enc.html" else "https://$domain/so/$enc.html?page=$page"
+			} else {
+				"https://$domain/search?kw=$enc&pageNum=$page"
+			}
+		}
+		val catId = filter.tags.firstOrNull()?.key?.trim()?.takeIf { it.all(Char::isDigit) }
+		if (catId != null) {
+			return if (domain.startsWith("www.")) {
+				val pSeg = if (page > 1) "page$page/" else ""
+				"https://$domain/all/chanId$catId/$pSeg"
+			} else {
+				val base = "https://$domain/category/catid$catId/"
+				if (page <= 1) base else "$base?pageNum=$page"
+			}
 		}
 		val rankPath = when (order) {
-			SortOrder.NEWEST -> "newbook"
+			SortOrder.RATING -> "readindex"
+			SortOrder.NEWEST -> "newfans"
 			SortOrder.UPDATED -> "update"
 			else -> "hotsales"
 		}
-		return if (page <= 1) "https://$domain/rank/$rankPath/" else "https://$domain/rank/$rankPath/?pageNum=$page"
+		return if (domain.startsWith("www.")) {
+			val safeRank = if (rankPath == "update") "hotsales" else rankPath
+			if (page <= 1) "https://$domain/rank/$safeRank/" else "https://$domain/rank/$safeRank/?page=$page"
+		} else {
+			if (page <= 1) "https://$domain/rank/$rankPath/" else "https://$domain/rank/$rankPath/?pageNum=$page"
+		}
 	}
 
 	private fun parseSsrJson(doc: Document): org.json.JSONObject? {
@@ -494,38 +551,93 @@ internal class QidianParser(context: MangaLoaderContext) :
 		}.getOrNull()
 	}
 
+	private fun parseSsrRecords(data: org.json.JSONObject): List<Manga> {
+		val records = data.optJSONArray("records")
+			?: data.optJSONObject("list")?.optJSONArray("records")
+			?: data.optJSONObject("bookInfo")?.optJSONArray("records")
+			?: return emptyList()
+		val out = ArrayList<Manga>(records.length())
+		for (i in 0 until records.length()) {
+			val rec = records.optJSONObject(i) ?: continue
+			val bid = rec.opt("bid")?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+			val title = rec.getStringOrNull("bName") ?: rec.getStringOrNull("bookName") ?: continue
+			val author = rec.getStringOrNull("bAuth") ?: rec.getStringOrNull("authorName")
+			val desc = rec.getStringOrNull("desc")
+			val stateRaw = rec.getStringOrNull("state").orEmpty()
+			val relUrl = "/book/$bid/"
+			out += Manga(
+				id = generateUid(relUrl),
+				title = title,
+				altTitles = emptySet(),
+				url = relUrl,
+				publicUrl = "https://$domain$relUrl",
+				rating = RATING_UNKNOWN,
+				contentRating = ContentRating.SAFE,
+				coverUrl = "https://bookcover.yuewen.com/qdbimg/349573/$bid/300",
+				tags = emptySet(),
+				state = if (stateRaw.contains("完")) MangaState.FINISHED else MangaState.ONGOING,
+				authors = setOfNotNull(author),
+				description = desc,
+				source = source,
+			)
+		}
+		return out
+	}
+
+	private fun parseDesktopCards(doc: Document): List<Manga> {
+		val items = doc.select("ul.book-img-text li, #result-list li")
+		if (items.isEmpty()) return emptyList()
+		val seen = hashSetOf<String>()
+		return items.mapNotNull { li ->
+			val titleLink = li.selectFirst(".book-mid-info h2 a, h3.book-info-title a, a[href*='/book/']") ?: return@mapNotNull null
+			val href = titleLink.attr("href")
+			val bid = parseBookId(href) ?: li.selectFirst("a[data-bid]")?.attr("data-bid")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+			val relUrl = "/book/$bid/"
+			if (!seen.add(relUrl)) return@mapNotNull null
+			val title = titleLink.text().trim().nullIfEmpty() ?: return@mapNotNull null
+			val author = li.selectFirst("p.author a.name")?.text()?.trim()?.nullIfEmpty()
+			val desc = li.selectFirst("p.intro")?.text()?.trim()?.nullIfEmpty()
+			val img = li.selectFirst(".book-img-box img, img")
+			val cover = img?.attrAsAbsoluteUrlOrNull("src")?.let { if (it.startsWith("//")) "https:$it" else it }
+				?: "https://bookcover.yuewen.com/qdbimg/349573/$bid/300"
+			Manga(
+				id = generateUid(relUrl),
+				title = title,
+				altTitles = emptySet(),
+				url = relUrl,
+				publicUrl = "https://www.qidian.com$relUrl",
+				rating = RATING_UNKNOWN,
+				contentRating = ContentRating.SAFE,
+				coverUrl = cover,
+				tags = emptySet(),
+				state = MangaState.ONGOING,
+				authors = setOfNotNull(author),
+				description = desc,
+				source = source,
+			)
+		}
+	}
+
 	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
-		val doc = webClient.httpGet(buildListUrl(page, order, filter)).parseHtml()
+		val url = buildListUrl(page, order, filter)
+		val doc = webClient.httpGet(url).parseHtml()
 		val data = parseSsrJson(doc)
 		if (data != null) {
-			val records = data.optJSONArray("records")
-				?: data.optJSONObject("bookInfo")?.optJSONArray("records")
-			if (records != null && records.length() > 0) {
-				val out = ArrayList<Manga>(records.length())
-				for (i in 0 until records.length()) {
-					val rec = records.optJSONObject(i) ?: continue
-					val bid = rec.opt("bid")?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-					val title = rec.getStringOrNull("bName") ?: continue
-					val author = rec.getStringOrNull("bAuth")
-					val desc = rec.getStringOrNull("desc")
-					val relUrl = "/book/$bid/"
-					out += Manga(
-						id = generateUid(relUrl),
-						title = title,
-						altTitles = emptySet(),
-						url = relUrl,
-						publicUrl = "https://$domain$relUrl",
-						rating = RATING_UNKNOWN,
-						contentRating = ContentRating.SAFE,
-						coverUrl = "https://bookcover.yuewen.com/qdbimg/349573/$bid/300",
-						tags = emptySet(),
-						state = MangaState.ONGOING,
-						authors = setOfNotNull(author),
-						description = desc,
-						source = source,
-					)
-				}
-				if (out.isNotEmpty()) return out
+			val ssrBooks = parseSsrRecords(data)
+			if (ssrBooks.isNotEmpty()) return ssrBooks
+		}
+		val desktopBooks = parseDesktopCards(doc)
+		if (desktopBooks.isNotEmpty()) return desktopBooks
+		// Fallback to Qidian desktop category/rank if mobile SSR returned a JS stub (e.g. HTTP 202)
+		if (!domain.startsWith("www.") && filter.query.isNullOrBlank()) {
+			val catId = filter.tags.firstOrNull()?.key?.trim()?.takeIf { it.all(Char::isDigit) } ?: "21"
+			val pSeg = if (page > 1) "page$page/" else ""
+			val fallbackDoc = runCatching {
+				webClient.httpGet("https://www.qidian.com/all/chanId$catId/$pSeg").parseHtml()
+			}.getOrNull()
+			if (fallbackDoc != null) {
+				val fb = parseDesktopCards(fallbackDoc)
+				if (fb.isNotEmpty()) return fb
 			}
 		}
 		return parseCatalog(doc)
@@ -578,6 +690,38 @@ internal class QidianParser(context: MangaLoaderContext) :
 		return chapters
 	}
 
+	private fun parseDesktopCatalogVolumes(catDoc: Document, bookId: String): List<MangaChapter> {
+		val volumeEls = catDoc.select(".volume-wrap .volume")
+		if (volumeEls.isEmpty()) return emptyList()
+		val chapters = ArrayList<MangaChapter>(512)
+		var runningNumber = 0
+		for ((vIdx, volEl) in volumeEls.withIndex()) {
+			val volName = volEl.selectFirst("h3")?.ownText()?.trim()?.nullIfEmpty() ?: source.title
+			val isVolVip = volEl.selectFirst("h3 span.vip, h3 em.vip") != null
+			for (li in volEl.select("ul.cf li[data-rid], ul.cf li")) {
+				val a = li.selectFirst("h2.book_name a[href*='/chapter/'], a[href*='/chapter/']") ?: continue
+				val href = a.attr("href").trim()
+				val cid = Regex("/chapter/\\d+/(\\d+)").find(href)?.groupValues?.getOrNull(1) ?: continue
+				val rawTitle = a.text().trim().nullIfEmpty() ?: "Chapter ${runningNumber + 1}"
+				runningNumber += 1
+				val parsedNum = Regex("第(\\d+)章").find(rawTitle)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+					?: runningNumber.toFloat()
+				chapters += MangaChapter(
+					id = generateUid("/chapter/$bookId/$cid/"),
+					title = if (isVolVip) "$rawTitle [VIP]" else rawTitle,
+					number = parsedNum,
+					volume = vIdx + 1,
+					url = "/chapter/$bookId/$cid/",
+					scanlator = volName,
+					uploadDate = 0L,
+					branch = null,
+					source = source,
+				)
+			}
+		}
+		return chapters
+	}
+
 	override suspend fun getDetails(manga: Manga): Manga {
 		val bookId = parseBookId(manga.url)
 		val detailUrl = if (bookId != null) "https://$domain/book/$bookId/" else manga.url.toAbsoluteUrl(domain)
@@ -586,8 +730,15 @@ internal class QidianParser(context: MangaLoaderContext) :
 		val catalogChapters = if (bookId != null) {
 			runCatching {
 				val catDoc = webClient.httpGet("https://$domain/book/$bookId/catalog/").parseHtml()
-				parseCatalogVolumes(parseSsrJson(catDoc), bookId)
-			}.getOrNull().orEmpty()
+				parseCatalogVolumes(parseSsrJson(catDoc), bookId).ifEmpty {
+					parseDesktopCatalogVolumes(catDoc, bookId)
+				}
+			}.getOrNull().orEmpty().ifEmpty {
+				runCatching {
+					val deskCat = webClient.httpGet("https://www.qidian.com/book/$bookId/catalog/").parseHtml()
+					parseDesktopCatalogVolumes(deskCat, bookId)
+				}.getOrNull().orEmpty()
+			}
 		} else {
 			emptyList()
 		}
@@ -617,13 +768,19 @@ internal class QidianParser(context: MangaLoaderContext) :
 				)
 			}
 		}
+		val deskTitle = doc.selectFirst("h1#bookName")?.text()?.trim()?.nullIfEmpty()
+		val deskAuthor = doc.selectFirst(".book-meta span.author")?.text()?.trim()?.nullIfEmpty()
+		val deskDesc = doc.selectFirst(".book-intro, .book-info-top p.intro")?.text()?.trim()?.nullIfEmpty()
+		val deskCover = doc.selectFirst("#bookImg img")?.attrAsAbsoluteUrlOrNull("src")
+			?.let { if (it.startsWith("//")) "https:$it" else it }
 		val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")?.nullIfEmpty()
 		val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content")?.nullIfEmpty()
 		val ogDesc = doc.selectFirst("meta[property=og:description], meta[name=description]")?.attr("content")?.nullIfEmpty()
 		return manga.copy(
-			title = ogTitle ?: manga.title,
-			coverUrl = ogImage ?: manga.coverUrl,
-			description = ogDesc ?: manga.description,
+			title = deskTitle ?: ogTitle ?: manga.title,
+			authors = setOfNotNull(deskAuthor).ifEmpty { manga.authors },
+			coverUrl = deskCover ?: ogImage ?: manga.coverUrl,
+			description = deskDesc ?: ogDesc ?: manga.description,
 			chapters = catalogChapters.ifEmpty { parseChapters(doc) },
 		)
 	}
@@ -660,6 +817,22 @@ internal class QidianParser(context: MangaLoaderContext) :
 					append(org.jsoup.nodes.Entities.escape(authorSay))
 					append("</p>")
 				}
+			}
+			return context.htmlPageUrl(html)
+		}
+		// Desktop www.qidian.com SSR fallback: exclude sibling `.review-count` spans via `span.content-text`
+		val desktopSpans = doc.select("main.content p > span.content-text")
+		if (desktopSpans.isNotEmpty()) {
+			val chTitle = doc.selectFirst("h1.title")?.text()?.trim()
+			val bodyText = desktopSpans
+				.map { it.text().replace('\u3000', ' ').trim() }
+				.filter { it.isNotEmpty() }
+				.joinToString("\n\n")
+			val html = buildString {
+				if (!chTitle.isNullOrEmpty()) {
+					append("<h2>").append(org.jsoup.nodes.Entities.escape(chTitle)).append("</h2>\n")
+				}
+				append(NovelChapterCleaner.plainTextToHtml(bodyText))
 			}
 			return context.htmlPageUrl(html)
 		}
