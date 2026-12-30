@@ -35,7 +35,7 @@ internal class SadScans(context: MangaLoaderContext) :
 		val url = buildString {
 			append("https://")
 			append(domain)
-			append("/seriler")
+			append("/series")
 			filter.query?.let {
 				append("?search=")
 				append(filter.query.urlEncoded())

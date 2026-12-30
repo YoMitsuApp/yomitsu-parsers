@@ -30,14 +30,12 @@ import java.util.*
 internal class Voratoon(context: MangaLoaderContext) :
 	PagedMangaParser(context, MangaParserSource.VORATOON, pageSize = 30) {
 
-	override val configKeyDomain = ConfigKey.Domain("voratoon.co", "14.voratoon.com")
+	override val configKeyDomain = ConfigKey.Domain("voratoon.co")
 
-	// Earlier versions offered dead hosts, and the app keeps a saved domain: keep 14.voratoon.com & voratoon.co working.
+	// Earlier versions offered these hosts, and the app keeps a saved domain: it would stay on a dead one.
 	private val siteDomain: String
-		get() = domain.takeUnless {
-			it == "voratoon.id" || it == "voratoon.com" || it == "voratoon.me" ||
-				(it.endsWith(".voratoon.com") && it != "14.voratoon.com")
-		} ?: configKeyDomain.defaultValue
+		get() = domain.takeUnless { it == "voratoon.id" || it == "voratoon.com" || it.endsWith(".voratoon.com") }
+			?: configKeyDomain.defaultValue
 
 	// The default Referer comes from the saved domain
 	override fun getRequestHeaders(): Headers = super.getRequestHeaders().newBuilder()
