@@ -23,8 +23,8 @@ internal abstract class ZoroAnimeParserBase(
 	pageSize: Int = 24,
 ) : YoMiTsuStreamingParserBase(context, source, pageSize) {
 	override val cardSelector: String = ".film_list-wrap .flw-item, .flw-item"
-	override val episodeSelector: String =
-		".ssl-item.ep-item, .ep-item, a[href*=\"/watch/\"], a[href*=\"-episode-\"], .episodes a"
+	override val episodeSelector: String = ".ssl-item.ep-item, .ep-item, .episodes a"
+	override val fallbackEpisodeSelector: String = "a[href*=\"/watch/\"], a[href*=\"-episode-\"]"
 	override val descSelector: String = ".film-description .text, .anisc-info .text, .desc, [itemprop=description]"
 	override val tagSelector: String = ".item-list a[href*=\"/genre/\"], .genres a"
 	override val stateSelector: String = ".item-title:contains(Status), .status"
@@ -50,8 +50,8 @@ internal abstract class WpDooPlayStreamingParserBase(
 	pageSize: Int = 24,
 ) : YoMiTsuStreamingParserBase(context, source, pageSize) {
 	override val cardSelector: String = "article.item.tvshows, article.item.movies, article.item, .items .item"
-	override val episodeSelector: String =
-		"ul.episodios li a, .episodios a, .se-a a, a[href*=\"/episode/\"], a[href*=\"-episode-\"]"
+	override val episodeSelector: String = "ul.episodios li a, .episodios a, .se-a a"
+	override val fallbackEpisodeSelector: String = "a[href*=\"/episode/\"], a[href*=\"-episode-\"]"
 	override val descSelector: String = "#info .wp-content p, .wp-content p, [itemprop=description]"
 	override val tagSelector: String = ".sheader .sgeneros a, .genres a"
 
@@ -59,6 +59,26 @@ internal abstract class WpDooPlayStreamingParserBase(
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encQ(q)}"
 		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+
+	override suspend fun getDetails(manga: io.github.yomitsuapp.parsers.model.Manga): io.github.yomitsuapp.parsers.model.Manga {
+		val base = super.getDetails(manga)
+		if (!base.chapters.isNullOrEmpty()) return base
+		return base.copy(
+			chapters = listOf(
+				io.github.yomitsuapp.parsers.model.MangaChapter(
+					id = generateUid(manga.url),
+					title = "Watch",
+					number = 1f,
+					volume = 0,
+					url = manga.url,
+					scanlator = source.title,
+					uploadDate = 0L,
+					branch = null,
+					source = source,
+				),
+			),
+		)
 	}
 }
 
@@ -71,8 +91,8 @@ internal abstract class WpWordPressSeriesParserBase(
 	pageSize: Int = 24,
 ) : YoMiTsuStreamingParserBase(context, source, pageSize) {
 	override val cardSelector: String = "article.post, article.bs, article.item, .post, .item, a[href*='/series/']"
-	override val episodeSelector: String =
-		"a[href*=\"/episode/\"], a[href*=\"-episode-\"], .eplister ul li a, .episode-list a"
+	override val episodeSelector: String = ".eplister ul li a, .episode-list a, .episodes a"
+	override val fallbackEpisodeSelector: String = "a[href*=\"/episode/\"], a[href*=\"-episode-\"]"
 
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
@@ -107,6 +127,26 @@ internal class NineAnimeStvParser(context: MangaLoaderContext) :
 		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encQ(q)}"
 		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
 	}
+
+	override suspend fun getDetails(manga: io.github.yomitsuapp.parsers.model.Manga): io.github.yomitsuapp.parsers.model.Manga {
+		val base = super.getDetails(manga)
+		if (!base.chapters.isNullOrEmpty()) return base
+		return base.copy(
+			chapters = listOf(
+				io.github.yomitsuapp.parsers.model.MangaChapter(
+					id = generateUid(manga.url),
+					title = "Watch",
+					number = 1f,
+					volume = 0,
+					url = manga.url,
+					scanlator = source.title,
+					uploadDate = 0L,
+					branch = null,
+					source = source,
+				),
+			),
+		)
+	}
 }
 
 @MangaSourceParser("ANIWATCHTV", "AniWatchTV", "en", ContentType.ANIME)
@@ -132,7 +172,8 @@ internal class AnimeGgParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMEGG) {
 	override val configKeyDomain = ConfigKey.Domain("www.animegg.org", "animegg.org")
 	override val cardSelector = ".moose.page a, a[href*='/series/']"
-	override val episodeSelector = ".newmanga li a, a[href*='-episode-']"
+	override val episodeSelector = ".newmanga li a"
+	override val fallbackEpisodeSelector = "a[href*='-episode-']"
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/search/?q=${encQ(q)}"
@@ -145,7 +186,8 @@ internal class AniMixPlayParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMIXPLAY) {
 	override val configKeyDomain = ConfigKey.Domain("animixplay.pw")
 	override val cardSelector = "a[href*='/watch/'], a[href*='/anime/']"
-	override val episodeSelector = "a[href*='/watch/'], a[href*='-episode-']"
+	override val episodeSelector = ".episode-list a, .episodes a, .ep-list a"
+	override val fallbackEpisodeSelector = "a[href*='/watch/'], a[href*='-episode-']"
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/search?q=${encQ(q)}"
@@ -194,7 +236,8 @@ internal class AniWorldParser(context: MangaLoaderContext) :
 	WpDooPlayStreamingParserBase(context, MangaParserSource.ANIWORLD) {
 	override val configKeyDomain = ConfigKey.Domain("aniworld.to")
 	override val cardSelector = ".seriesListContainer a[href*='/anime/'], a[href*='/anime/']"
-	override val episodeSelector = "a[href*='/staffel-'][href*='/episode-'], a[href*='/episode-']"
+	override val episodeSelector = ".episodesList a, .seasonEpisodeTitle a"
+	override val fallbackEpisodeSelector = "a[href*='/staffel-'][href*='/episode-'], a[href*='/episode-']"
 }
 
 @MangaSourceParser("ANIMEFOX", "AnimeFox", "en", ContentType.ANIME)
@@ -290,7 +333,8 @@ internal class KissAsianParser(context: MangaLoaderContext) :
 	WpWordPressSeriesParserBase(context, MangaParserSource.KISSASIAN) {
 	override val configKeyDomain = ConfigKey.Domain("kissasian.com.ci")
 	override val cardSelector = "a.ls-link, article.bs, article.item, a[href*='/series/']"
-	override val episodeSelector = "a[href*=\"-episode-\"], .eplister ul li a, .episode-list a"
+	override val episodeSelector = ".eplister ul li a, .episode-list a"
+	override val fallbackEpisodeSelector = "a[href*=\"-episode-\"]"
 }
 
 @MangaSourceParser("DRAMAHOOD", "DramaHood", "en", ContentType.DRAMA)
@@ -305,11 +349,32 @@ internal class ZokajParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.ZOKAJ) {
 	override val configKeyDomain = ConfigKey.Domain("zokaj.com")
 	override val cardSelector = "article.zokaj-video-card, article.post, article"
-	override val episodeSelector = "a[href*=\"-episode-\"], .eplister ul li a, a[href*='/episode/']"
+	override val episodeSelector = ".eplister ul li a, .episode-list a"
+	override val fallbackEpisodeSelector = "a[href*=\"-episode-\"], a[href*='/episode/']"
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/?s=${encQ(q)}"
 		return if (page <= 1) "https://$domain/" else "https://$domain/page/$page/"
+	}
+
+	override suspend fun getDetails(manga: io.github.yomitsuapp.parsers.model.Manga): io.github.yomitsuapp.parsers.model.Manga {
+		val base = super.getDetails(manga)
+		if (!base.chapters.isNullOrEmpty()) return base
+		return base.copy(
+			chapters = listOf(
+				io.github.yomitsuapp.parsers.model.MangaChapter(
+					id = generateUid(manga.url),
+					title = "Watch",
+					number = 1f,
+					volume = 0,
+					url = manga.url,
+					scanlator = source.title,
+					uploadDate = 0L,
+					branch = null,
+					source = source,
+				),
+			),
+		)
 	}
 }
 

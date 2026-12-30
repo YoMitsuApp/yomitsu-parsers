@@ -78,7 +78,7 @@ jobs:
 
       - name: Verify build, MediaDomain tests & parsers bundle
         run: |
-          ./gradlew --no-daemon compileKotlin test --tests "io.github.yomitsuapp.parsers.YoMiTsuMediaDomainTest" jar
+          ./gradlew --no-daemon compileKotlin :test --tests "io.github.yomitsuapp.parsers.YoMiTsuMediaDomainTest" jar
 
       - name: Check for parser changes
         id: changes

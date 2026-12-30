@@ -14,13 +14,13 @@ internal class V531LiveSmokeTest {
 	@Test
 	fun `live smoke test added and fixed v531 sources`() {
 		assumeTrue(System.getProperty("v531.live") == "true")
-		val names = listOf(
+		val allNames = listOf(
 			// Comic fixes
 			"RAWKUMA", "KOMIKU", "VORATOON", "MANGA_SCANTRAD", "DESUME", "MANHUARM",
 			// Donghua
 			"ANIMEXIN", "DONGHUASTREAM", "ANILISTDONGHUA", "DONGHUA4K", "ANIMEKHOR",
 			"LMANIME", "CHIKIANIMATION", "ANIME4I", "MYDONGHUA", "NARULDONGHUA",
-			"WOWTOPIX", "DONGHUAWORLD", "LUCIFERDONGHUA", "ANIMEKILL",
+			"WOWTOPIX", "DONGHUAWORLD", "LUCIFERDONGHUA", "ANIMEKILL", "DONGHUANATION",
 			// Anime
 			"ANILISTANIME", "ANIMECUBE", "ANISTREAM",
 			"ANIMOTVSLASH", "NINEANIMESTV", "ANIWATCHTV", "ZANIX", "WATCHANIMEWORLD",
@@ -38,6 +38,9 @@ internal class V531LiveSmokeTest {
 			"KNOXT", "RANOVEL", "NOVELFULLNET", "MVLEMPYR", "RANOBES", "LNORI", "NOVELHI", "NINEKAFE",
 			"CHIKARI_NOVELS", "GOBLINSHELF", "WETRIEDTLS",
 		)
+		val onlyFilter = System.getProperty("v531.only")
+			?.split(',')?.map { it.trim().uppercase() }?.filter { it.isNotEmpty() }?.toSet()
+		val names = if (!onlyFilter.isNullOrEmpty()) allNames.filter { it in onlyFilter } else allNames
 
 		val results = mutableListOf<String>()
 		runBlocking {

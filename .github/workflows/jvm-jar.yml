@@ -39,7 +39,7 @@ jobs:
       - name: Test, verify bundle, and build standalone JVM JAR
         run: >
           ./gradlew --no-daemon checkParsersApi checkParsersBundle jar
-          test --tests "io.github.yomitsuapp.parsers.ParsersBundleTest"
+          :test --tests "io.github.yomitsuapp.parsers.ParsersBundleTest"
           --tests "io.github.yomitsuapp.parsers.YoMiTsuMediaDomainTest"
 
       - name: Upload standalone JVM JAR artifact

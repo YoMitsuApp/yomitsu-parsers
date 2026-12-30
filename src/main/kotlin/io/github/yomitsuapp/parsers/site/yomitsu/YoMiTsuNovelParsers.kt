@@ -194,6 +194,7 @@ internal abstract class YoMiTsuNovelParserBase(
 internal class SonicMtlParser(context: MangaLoaderContext) :
 	YoMiTsuNovelParserBase(context, MangaParserSource.SONICMTL, pageSize = 20) {
 	override val configKeyDomain = ConfigKey.Domain("www.sonicmtl.com", "sonicmtl.com")
+	override val cardSelector = ".m-card, .page-item-detail, article.wp-manga"
 
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
@@ -474,20 +475,31 @@ internal class QidianParser(context: MangaLoaderContext) :
 		if (!q.isNullOrEmpty()) {
 			return "https://$domain/search?kw=${java.net.URLEncoder.encode(q, "UTF-8")}&pageNum=$page"
 		}
-		return if (page <= 1) "https://$domain/rank/hotsales/" else "https://$domain/rank/hotsales/?pageNum=$page"
+		val rankPath = when (order) {
+			SortOrder.NEWEST -> "newbook"
+			SortOrder.UPDATED -> "update"
+			else -> "hotsales"
+		}
+		return if (page <= 1) "https://$domain/rank/$rankPath/" else "https://$domain/rank/$rankPath/?pageNum=$page"
+	}
+
+	private fun parseSsrJson(doc: Document): org.json.JSONObject? {
+		val ssr = doc.selectFirst("script#vite-plugin-ssr_pageContext")?.data()
+		if (ssr.isNullOrBlank()) return null
+		return runCatching {
+			org.json.JSONObject(ssr)
+				.optJSONObject("pageContext")
+				?.optJSONObject("pageProps")
+				?.optJSONObject("pageData")
+		}.getOrNull()
 	}
 
 	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
 		val doc = webClient.httpGet(buildListUrl(page, order, filter)).parseHtml()
-		val ssr = doc.selectFirst("script#vite-plugin-ssr_pageContext")?.data()
-		if (!ssr.isNullOrBlank()) {
-			val records = runCatching {
-				val root = org.json.JSONObject(ssr)
-				root.optJSONObject("pageContext")
-					?.optJSONObject("pageProps")
-					?.optJSONObject("pageData")
-					?.optJSONArray("records")
-			}.getOrNull()
+		val data = parseSsrJson(doc)
+		if (data != null) {
+			val records = data.optJSONArray("records")
+				?: data.optJSONObject("bookInfo")?.optJSONArray("records")
 			if (records != null && records.length() > 0) {
 				val out = ArrayList<Manga>(records.length())
 				for (i in 0 until records.length()) {
@@ -519,33 +531,91 @@ internal class QidianParser(context: MangaLoaderContext) :
 		return parseCatalog(doc)
 	}
 
+	private fun parseBookId(url: String): String? {
+		return Regex("/book/(\\d+)").find(url)?.groupValues?.getOrNull(1)
+			?: Regex("^(\\d+)$").find(url.trim())?.groupValues?.getOrNull(1)
+	}
+
+	private fun parseQidianDate(raw: String?): Long {
+		if (raw.isNullOrBlank()) return 0L
+		return runCatching {
+			java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).parse(raw.trim())?.time ?: 0L
+		}.getOrNull() ?: runCatching {
+			java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).parse(raw.trim())?.time ?: 0L
+		}.getOrDefault(0L)
+	}
+
+	private fun parseCatalogVolumes(catalogData: org.json.JSONObject?, bookId: String): List<MangaChapter> {
+		val volumes = catalogData?.optJSONArray("vs") ?: return emptyList()
+		val chapters = ArrayList<MangaChapter>(256)
+		var runningNumber = 0
+		for (vIdx in 0 until volumes.length()) {
+			val vol = volumes.optJSONObject(vIdx) ?: continue
+			val volName = vol.getStringOrNull("vN")?.trim()
+			val cs = vol.optJSONArray("cs") ?: continue
+			for (cIdx in 0 until cs.length()) {
+				val ch = cs.optJSONObject(cIdx) ?: continue
+				val cid = ch.opt("id")?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "0" } ?: continue
+				val rawTitle = ch.getStringOrNull("cN")?.trim()?.nullIfEmpty() ?: "Chapter ${runningNumber + 1}"
+				val isVip = ch.optInt("sS", 1) == 0
+				val href = "/chapter/$bookId/$cid/"
+				runningNumber += 1
+				val parsedNum = Regex("第(\\d+)章").find(rawTitle)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+					?: runningNumber.toFloat()
+				chapters += MangaChapter(
+					id = generateUid(href),
+					title = if (isVip) "$rawTitle [VIP]" else rawTitle,
+					number = parsedNum,
+					volume = vIdx + 1,
+					url = href,
+					scanlator = volName?.nullIfEmpty() ?: source.title,
+					uploadDate = parseQidianDate(ch.getStringOrNull("uT")),
+					branch = null,
+					source = source,
+				)
+			}
+		}
+		return chapters
+	}
+
 	override suspend fun getDetails(manga: Manga): Manga {
-		val doc = webClient.httpGet(manga.url.toAbsoluteUrl(domain)).parseHtml()
-		val ssr = doc.selectFirst("script#vite-plugin-ssr_pageContext")?.data()
-		if (!ssr.isNullOrBlank()) {
-			val parsed = runCatching {
-				val root = org.json.JSONObject(ssr)
-				val data = root.optJSONObject("pageContext")?.optJSONObject("pageProps")?.optJSONObject("pageData")
-				val book = data?.optJSONObject("bookInfo")
-				if (book != null) {
-					val title = book.getStringOrNull("bookName") ?: manga.title
-					val author = book.getStringOrNull("authorName")
-					val desc = book.getStringOrNull("desc") ?: manga.description
-					val cover = book.getStringOrNull("bookCover")?.let {
-						if (it.startsWith("//")) "https:$it" else it
-					} ?: manga.coverUrl
-					manga.copy(
-						title = title,
-						authors = setOfNotNull(author).ifEmpty { manga.authors },
-						description = desc,
-						coverUrl = cover,
-						chapters = parseChapters(doc),
-					)
-				} else {
-					null
+		val bookId = parseBookId(manga.url)
+		val detailUrl = if (bookId != null) "https://$domain/book/$bookId/" else manga.url.toAbsoluteUrl(domain)
+		val doc = webClient.httpGet(detailUrl).parseHtml()
+		val data = parseSsrJson(doc)
+		val catalogChapters = if (bookId != null) {
+			runCatching {
+				val catDoc = webClient.httpGet("https://$domain/book/$bookId/catalog/").parseHtml()
+				parseCatalogVolumes(parseSsrJson(catDoc), bookId)
+			}.getOrNull().orEmpty()
+		} else {
+			emptyList()
+		}
+		if (data != null) {
+			val book = data.optJSONObject("bookInfo")
+			if (book != null) {
+				val title = book.getStringOrNull("bookName") ?: manga.title
+				val author = book.getStringOrNull("authorName")
+				val desc = book.getStringOrNull("desc") ?: manga.description
+				val cover = book.getStringOrNull("bookCover")?.let {
+					if (it.startsWith("//")) "https:$it" else it
+				} ?: manga.coverUrl
+				val statusStr = (book.getStringOrNull("bookStatus") ?: data.getStringOrNull("bookStatus")).orEmpty()
+				val state = when {
+					statusStr.contains("完本") || statusStr.contains("完结") -> MangaState.FINISHED
+					statusStr.contains("连载") -> MangaState.ONGOING
+					else -> manga.state
 				}
-			}.getOrNull()
-			if (parsed != null) return parsed
+				val finalChapters = catalogChapters.ifEmpty { parseChapters(doc) }
+				return manga.copy(
+					title = title,
+					authors = setOfNotNull(author).ifEmpty { manga.authors },
+					description = desc,
+					coverUrl = cover,
+					state = state,
+					chapters = finalChapters,
+				)
+			}
 		}
 		val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")?.nullIfEmpty()
 		val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content")?.nullIfEmpty()
@@ -554,8 +624,46 @@ internal class QidianParser(context: MangaLoaderContext) :
 			title = ogTitle ?: manga.title,
 			coverUrl = ogImage ?: manga.coverUrl,
 			description = ogDesc ?: manga.description,
-			chapters = parseChapters(doc),
+			chapters = catalogChapters.ifEmpty { parseChapters(doc) },
 		)
+	}
+
+	override suspend fun getPageUrl(page: MangaPage): String {
+		val absUrl = page.url.toAbsoluteUrl(domain)
+		val doc = webClient.httpGet(absUrl).parseHtml()
+		val data = parseSsrJson(doc)
+		val chapterInfo = data?.optJSONObject("chapterInfo")
+		val ssrContent = chapterInfo?.getStringOrNull("content")?.trim()
+		if (!ssrContent.isNullOrEmpty()) {
+			val chTitle = chapterInfo.getStringOrNull("chapterName")?.trim()
+			val isVipLocked = chapterInfo.optInt("vipStatus", 0) == 1 && chapterInfo.optInt("isBuy", 0) == 0
+			val parsedBody = org.jsoup.Jsoup.parseBodyFragment(ssrContent).body()
+			val paragraphs = parsedBody.select("p")
+				.map { it.text().replace('\u3000', ' ').trim() }
+				.filter { it.isNotEmpty() }
+			val bodyText = if (paragraphs.isNotEmpty()) {
+				paragraphs.joinToString("\n\n")
+			} else {
+				parsedBody.text().replace('\u3000', ' ').trim()
+			}
+			val html = buildString {
+				if (!chTitle.isNullOrEmpty()) {
+					append("<h2>").append(org.jsoup.nodes.Entities.escape(chTitle)).append("</h2>\n")
+				}
+				append(NovelChapterCleaner.plainTextToHtml(bodyText))
+				if (isVipLocked) {
+					append("\n<p><em>[VIP chapter on Qidian — preview only. Sign in or subscribe on qidian.com to unlock the full chapter.]</em></p>")
+				}
+				val authorSay = chapterInfo.getStringOrNull("authorSay")?.trim()
+				if (!authorSay.isNullOrEmpty()) {
+					append("\n<hr/>\n<p><strong>Author Note:</strong> ")
+					append(org.jsoup.nodes.Entities.escape(authorSay))
+					append("</p>")
+				}
+			}
+			return context.htmlPageUrl(html)
+		}
+		return super.getPageUrl(page)
 	}
 }
 
