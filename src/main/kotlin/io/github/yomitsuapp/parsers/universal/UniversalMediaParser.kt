@@ -25,7 +25,6 @@ import io.github.yomitsuapp.parsers.util.parseHtml
 import io.github.yomitsuapp.parsers.util.src
 import io.github.yomitsuapp.parsers.util.textPages
 import io.github.yomitsuapp.parsers.util.toAbsoluteUrl
-import net.dankito.readability4j.Readability4J
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URI
@@ -239,8 +238,10 @@ public class UniversalMediaParser(
 		)
 
 		/**
-		 * Bot 3 — Novel prose extractor powered natively by Mozilla **Readability4J** with fallback
-		 * to configured CSS selector / [NovelChapterCleaner].
+		 * Bot 3 — Novel prose extractor delegating to host-provided **Readability4J** via
+		 * [UniversalNovelExtractorHolder] when attached (keeping `yomitsu-parsers` 100% compatible with
+		 * the frozen `parsers-api-v3.txt` DEX bundle contract), with a pure-Jsoup readability density
+		 * scorer + [NovelChapterCleaner] fallback for standalone JVM/bundle contexts.
 		 */
 		public fun extractReadableNovelHtml(
 			rawHtml: String,
@@ -248,28 +249,30 @@ public class UniversalMediaParser(
 			fallbackSelector: String = ".reading-content, #chapter-content, article, main",
 		): String {
 			if (rawHtml.isBlank()) return ""
-			val readable = runCatching {
-				val article = Readability4J(pageUrl, rawHtml).parse()
-				val title = article.title?.trim().orEmpty()
-				val content = article.contentWithUtf8Encoding?.trim().orEmpty()
-				val textLen = article.textContent?.trim()?.length ?: 0
-				if (textLen >= 120 && content.isNotBlank()) {
-					buildString {
-						if (title.isNotEmpty() && !content.contains("<h1", ignoreCase = true) && !content.contains("<h2", ignoreCase = true)) {
-							append("<h2>").append(org.jsoup.nodes.Entities.escape(title)).append("</h2>\n")
-						}
-						append(content)
-					}
-				} else {
-					null
-				}
-			}.getOrNull()
-			if (!readable.isNullOrBlank()) return readable
+			val hostExtracted = UniversalNovelExtractorHolder.extractor?.let { fn ->
+				runCatching { fn(rawHtml, pageUrl) }.getOrNull()?.trim()
+			}
+			if (!hostExtracted.isNullOrBlank()) return hostExtracted
 
 			val doc = Jsoup.parse(rawHtml, pageUrl)
-			val bodyEl = doc.selectFirst(fallbackSelector)
-			return bodyEl?.let { NovelChapterCleaner.cleanElementToHtml(it, pageUrl) }?.takeIf { it.isNotBlank() }
-				?: NovelChapterCleaner.plainTextToHtml(doc.select("p").joinToString("\n\n") { it.text() })
+			val cleanedDoc = doc.clone()
+			cleanedDoc.select("script, style, noscript, iframe, nav, footer, header, aside, form, .ads, .sidebar, #comments").remove()
+			val title = doc.selectFirst("h1, title")?.text()?.trim().orEmpty()
+			val bodyEl = cleanedDoc.selectFirst(fallbackSelector)
+				?: cleanedDoc.select("article, main, [role=main], section, div")
+					.filter { el -> el.select("p").isNotEmpty() }
+					.maxByOrNull { el ->
+						val pChars = el.select("p").sumOf { it.text().trim().length }
+						val linkChars = el.select("a").sumOf { it.text().trim().length }
+						pChars - (linkChars * 2) - (el.childrenSize() * 12)
+					}
+			val content = bodyEl?.let { NovelChapterCleaner.cleanElementToHtml(it, pageUrl) }?.takeIf { it.isNotBlank() }
+				?: NovelChapterCleaner.plainTextToHtml(cleanedDoc.select("p").joinToString("\n\n") { it.text() })
+			return if (title.isNotEmpty() && !content.contains("<h1", ignoreCase = true) && !content.contains("<h2", ignoreCase = true)) {
+				"<h2>${org.jsoup.nodes.Entities.escape(title)}</h2>\n$content"
+			} else {
+				content
+			}
 		}
 
 		/**
@@ -332,4 +335,13 @@ public class UniversalMediaParser(
 public object UniversalStreamSnifferHolder {
 	@Volatile
 	public var sniffer: (suspend (episodeUrl: String) -> List<ExtractedStream>)? = null
+}
+
+/**
+ * Optional host hook allowing Android and Desktop apps to attach Mozilla **Readability4J** for
+ * Bot 3 novel extraction without adding an external dependency to the `parsers-api-v3` DEX bundle.
+ */
+public object UniversalNovelExtractorHolder {
+	@Volatile
+	public var extractor: ((rawHtml: String, pageUrl: String) -> String?)? = null
 }

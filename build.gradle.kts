@@ -149,7 +149,6 @@ dependencies {
     implementation(libs.json)
     implementation(libs.androidx.collection)
     api(libs.jsoup)
-    api(libs.readability4j)
 
     api(project(":yomitsu-parsers-core"))
     api(project(":yomitsu-sources-comic"))
