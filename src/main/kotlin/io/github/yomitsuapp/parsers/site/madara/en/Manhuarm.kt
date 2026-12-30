@@ -41,6 +41,7 @@ import java.net.URLEncoder
 internal class Manhuarm(context: MangaLoaderContext) :
 	MadaraParser(context, MangaParserSource.MANHUARM, "manhuarm.com", pageSize = 24) {
 
+	override val configKeyDomain = ConfigKey.Domain("manhuarm.com", "manhuarmmtl.com")
 	override val withoutAjax = true
 	override val stylePage = ""
 	override val selectTitle = "h1.mrm-hero__title, h1"

@@ -33,6 +33,7 @@ val testSourcesProperty = providers.gradleProperty("testSources")
 tasks.test {
     useJUnitPlatform()
     System.getProperty("v531.live")?.let { systemProperty("v531.live", it) }
+    System.getProperty("yomitsu.liveRegistry")?.let { systemProperty("yomitsu.liveRegistry", it) }
     if (testSourcesProperty.isPresent) {
         val testSources = testSourcesProperty.get()
         doFirst {
@@ -148,6 +149,7 @@ dependencies {
     implementation(libs.json)
     implementation(libs.androidx.collection)
     api(libs.jsoup)
+    api(libs.readability4j)
 
     api(project(":yomitsu-parsers-core"))
     api(project(":yomitsu-sources-comic"))

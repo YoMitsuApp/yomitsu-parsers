@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-30T17:20:00Z",
+  "sources": [
+    {
+      "id": "TWODHIVE",
+      "displayName": "2DHive",
+      "baseUrl": "https://2dhive.com",
+      "iconUrl": "https://2dhive.com/favicon-32.png",
+      "locale": "en",
+      "mediaDomain": "ANIME",
+      "isNsfw": false,
+      "contentRating": "SAFE",
+      "engineType": "HTML_TEMPLATE",
+      "catalogPathTemplate": "/",
+      "searchPathTemplate": "/?q={query}&page={page}",
+      "cardSelector": "article.anime-card || article.lazy-card",
+      "cardTitleSelector": "h2 || h3 || img[alt]",
+      "cardUrlSelector": "a[href]",
+      "cardCoverSelector": "img",
+      "descriptionSelector": "p.leading-6.text-haze || [itemprop=description]",
+      "tagsSelector": "a[href^=\"/genre?genre=\"]",
+      "episodeContainerSelector": "div.grid:has(a[href^=\"/episode?anime=\"])",
+      "episodeItemSelector": "a[href^=\"/episode?anime=\"]",
+      "episodeTitleSelector": "a",
+      "episodeUrlSelector": "a[href^=\"/episode?anime=\"]",
+      "iframeSelector": "iframe[src], iframe[data-src]",
+      "videoSourceSelector": "video source[src], source[src], video[src]",
+      "pageSize": 24,
+      "defaultHeaders": {
+        "Referer": "https://2dhive.com/",
+        "Origin": "https://2dhive.com"
+      }
+    },
+    {
+      "id": "KUROKO",
+      "displayName": "Kuroko",
+      "baseUrl": "https://kuroko.cc",
+      "iconUrl": "https://kuroko.cc/assets/favicon.png?v=4",
+      "locale": "en",
+      "mediaDomain": "ANIME",
+      "isNsfw": false,
+      "contentRating": "SAFE",
+      "engineType": "HTML_TEMPLATE",
+      "catalogPathTemplate": "/browse?p={page}",
+      "searchPathTemplate": "/browse?q={query}&p={page}",
+      "cardSelector": "article.anime-card",
+      "cardTitleSelector": "img[alt] || h3 || a",
+      "cardUrlSelector": "a[href]",
+      "cardCoverSelector": "img",
+      "descriptionSelector": "p.desc",
+      "tagsSelector": "a.chip[href*=\"genre=\"]",
+      "episodeContainerSelector": "div.epsw-grid",
+      "episodeItemSelector": "a.epsw-n[href^=\"watch?\"]",
+      "episodeTitleSelector": "a",
+      "episodeUrlSelector": "a[href^=\"watch?\"]",
+      "iframeSelector": "iframe[src], iframe[data-src]",
+      "videoSourceSelector": "video source[src], source[src], video[src]",
+      "pageSize": 24,
+      "defaultHeaders": {
+        "Referer": "https://kuroko.cc/",
+        "Origin": "https://kuroko.cc"
+      }
+    }
+  ]
+}

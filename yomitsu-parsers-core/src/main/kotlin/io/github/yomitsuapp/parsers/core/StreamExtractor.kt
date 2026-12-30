@@ -33,6 +33,12 @@ public object StreamExtractor {
 		"""(?:file|src|url|hls|dash|mp4|stream_url|videoUrl|video_url)\s*["']?\s*[:=]\s*["']((?:https?:)?\\?/\\?/[^"']+\.(?:m3u8|mpd|mp4|mkv|webm|ts)(?:\?[^"']*)?)["']""",
 		RegexOption.IGNORE_CASE,
 	)
+	private val QUALITY_SOURCE_OBJECT_REGEX = Regex(
+		"""\{[^{}]{0,400}?(?:["']?(?:file|src|url)["']?\s*:\s*["']((?:https?:)?\\?/\\?/[^"']+)["'][^{}]{0,260}?["']?(?:label|res|resolution|quality|size|height)["']?\s*:\s*["']?([^"',}\]]{1,24})["']?|["']?(?:label|res|resolution|quality|size|height)["']?\s*:\s*["']?([^"',}\]]{1,24})["']?[^{}]{0,260}?["']?(?:file|src|url)["']?\s*:\s*["']((?:https?:)?\\?/\\?/[^"']+)["'])[^{}]{0,120}?\}""",
+		RegexOption.IGNORE_CASE,
+	)
+	private val ATOB_REGEX = Regex("""atob\s*\(\s*["']([A-Za-z0-9+/=_-]{16,})["']\s*\)""")
+	private val UNICODE_ESCAPE_REGEX = Regex("""\\u([0-9a-fA-F]{4})""")
 	private val EMBED_CONFIG_REGEX = Regex(
 		"""(?:embed|iframe|player|video|server)(?:_?url)?\s*["']?\s*[:=]\s*["']((?:https?:)?\\?/\\?/[^"']+)["']""",
 		RegexOption.IGNORE_CASE,
@@ -67,6 +73,21 @@ public object StreamExtractor {
 		"favicon",
 	)
 	private val BASE64_PATTERN = Regex("""^[A-Za-z0-9+/=_-]{20,}$""")
+	private val SERVER_PLACEHOLDER_REGEX = Regex("""^(?:server|mirror|player|embed|stream)\s*#?\d*$""")
+	private val GENERIC_SERVER_LABELS = setOf(
+		"player", "video", "video player", "embed", "stream", "iframe", "play", "watch", "default",
+		"mirror", "server", "select video server", "select server", "choose server", "choose video server",
+		"pick server", "-- select --",
+	)
+	private val PLACEHOLDER_OPTION_LABELS = setOf(
+		"select video server", "select server", "choose server", "choose video server",
+		"select player", "choose player", "select mirror", "pick server", "-- select --",
+	)
+
+	public fun isGenericOrPlaceholderLabel(label: String?): Boolean {
+		val l = label?.replace(Regex("\\s+"), " ")?.trim()?.lowercase().orEmpty()
+		return l.isEmpty() || SERVER_PLACEHOLDER_REGEX.matches(l) || l in GENERIC_SERVER_LABELS
+	}
 
 	public fun extractStreams(
 		doc: Document,
@@ -80,60 +101,136 @@ public object StreamExtractor {
 			if (!origin.isNullOrBlank()) put("Origin", origin)
 		}
 		val streams = linkedMapOf<String, ExtractedStream>()
+		val explicitLabelUrls = hashSetOf<String>()
 
 		fun isGenericLabel(lbl: String?): Boolean {
-			val l = lbl?.trim()?.lowercase().orEmpty()
-			return l.isEmpty() || l.endsWith("mirror") ||
-				l in setOf("player", "video", "video player", "embed", "stream", "iframe", "play", "watch", "default")
+			val l = lbl?.replace(Regex("\\s+"), " ")?.trim()?.lowercase().orEmpty()
+			return l.isEmpty() ||
+				SERVER_PLACEHOLDER_REGEX.matches(l) ||
+				l in GENERIC_SERVER_LABELS
 		}
 
-		fun record(rawUrl: String, label: String?) {
+		fun isPlaceholderOption(label: String?, rawValue: String): Boolean {
+			val v = rawValue.trim()
+			if (v.isEmpty() || v == "#" || v == "0" || v.equals("default", ignoreCase = true) || v.startsWith("javascript:")) {
+				return true
+			}
+			val l = label?.replace(Regex("\\s+"), " ")?.trim()?.lowercase().orEmpty()
+			return PLACEHOLDER_OPTION_LABELS.any { l == it || l.startsWith("select video") || l.startsWith("choose video") }
+		}
+
+		fun record(rawUrl: String, label: String?, explicit: Boolean = false) {
 			val normalized = normalizeUrl(rawUrl, pageUrl) ?: return
 			if (isAdOrTrackerUrl(normalized) || normalized.endsWith("video=")) return
 			val isDirect = isDirectMediaUrl(normalized)
 			val rawClean = label?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
-			val cleanedLabel = if (isGenericLabel(rawClean)) formatHostLabel(normalized) else rawClean!!
+			val isRealLabel = rawClean != null && !isGenericLabel(rawClean)
+			val isExplicitEntry = isRealLabel && explicit
+			val cleanedLabel = if (isRealLabel) rawClean!! else formatHostLabel(normalized)
 			val existing = streams[normalized]
-			if (existing == null || (!isGenericLabel(rawClean) && isGenericLabel(existing.label))) {
+			val existingIsExplicit = normalized in explicitLabelUrls
+			val shouldWrite = when {
+				existing == null -> true
+				isExplicitEntry && !existingIsExplicit -> true
+				isRealLabel && !existingIsExplicit && isGenericLabel(existing.label) -> true
+				else -> false
+			}
+			if (shouldWrite) {
 				streams[normalized] = ExtractedStream(
 					url = normalized,
 					label = cleanedLabel,
 					isDirectMedia = isDirect,
 					headers = headers,
 				)
+				if (isExplicitEntry || (isRealLabel && existing == null && !isGenericLabel(cleanedLabel))) {
+					if (isExplicitEntry) explicitLabelUrls += normalized
+				}
 			}
 		}
 
-		// 1. Server tabs, buttons & links carrying real human-readable server names FIRST
+		fun decodeOptionOrAttrPayload(rawVal: String): List<String> {
+			val trimmed = rawVal.trim()
+			if (trimmed.isEmpty()) return emptyList()
+			val out = mutableListOf<String>()
+			if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("//")) {
+				out += trimmed
+				return out
+			}
+			val unescaped = unescapeScriptText(
+				if (trimmed.contains("%3C", ignoreCase = true) || trimmed.contains("%3A%2F%2F", ignoreCase = true)) {
+					runCatching { java.net.URLDecoder.decode(trimmed, "UTF-8") }.getOrDefault(trimmed)
+				} else {
+					trimmed
+				},
+			)
+			if (unescaped.contains("<iframe", ignoreCase = true) || unescaped.contains("src=", ignoreCase = true)) {
+				SRC_ATTR_REGEX.findAll(unescaped).forEach { m -> out += m.groupValues[1] }
+				if (out.isNotEmpty()) return out
+			}
+			if (unescaped.startsWith("http://") || unescaped.startsWith("https://") || unescaped.startsWith("//")) {
+				out += unescaped
+				return out
+			}
+			decodeMaybeBase64(trimmed)?.let { decoded ->
+				val decodedClean = unescapeScriptText(decoded)
+				val matched = SRC_ATTR_REGEX.findAll(decodedClean).toList()
+				if (matched.isNotEmpty()) {
+					matched.forEach { m -> out += m.groupValues[1] }
+				} else if (decodedClean.trim().startsWith("http") || decodedClean.trim().startsWith("//")) {
+					out += decodedClean.trim()
+				}
+			}
+			return out
+		}
+
+		// 1. Base64 or direct <select class="mirror"> <option value="..."> mirrors FIRST so exact
+		//    website labels (e.g. "Hardsub English Dailymotion AX") always win over untitled iframes.
+		doc.select("select.mirror option[value], select[name*=mirror i] option[value], select[id*=mirror i] option[value], select option[value]")
+			.forEach { opt ->
+				val rawVal = opt.attr("value").trim()
+				val optLabel = opt.text().replace(Regex("\\s+"), " ").trim()
+					.ifBlank { opt.attr("data-label").trim() }
+					.ifBlank { opt.attr("title").trim() }
+					.takeIf { it.isNotEmpty() }
+				if (isPlaceholderOption(optLabel, rawVal)) return@forEach
+				val urls = decodeOptionOrAttrPayload(rawVal)
+				if (urls.isNotEmpty()) {
+					urls.forEach { u -> record(u, optLabel, explicit = true) }
+				} else if (rawVal.startsWith("http") || rawVal.startsWith("//")) {
+					record(rawVal, optLabel, explicit = true)
+				}
+			}
+
+		// 2. Server tabs, buttons & links carrying real human-readable server names (DooPlay / ToroPlay / custom)
 		doc.select(
-			".server-item, .server-list a, .server-list button, .servers-list a, .servers-list button, " +
-				".mirror a, .mirror button, ul.list-server li a, ul.server li, .linkserver, " +
+			".dooplay_player_option, .server-item, .server-list a, .server-list button, .servers-list a, .servers-list button, " +
+				".mirror a, .mirror button, ul.list-server li a, ul.list-server li, ul.server li, .linkserver, " +
 				"[data-player-name], [data-server-name], [data-label]",
 		).forEach { el ->
 			val label = el.attr("data-player-name")
 				.ifBlank { el.attr("data-server-name") }
 				.ifBlank { el.attr("data-label") }
 				.ifBlank { el.attr("data-name") }
+				.ifBlank { el.selectFirst(".title, .server, .name")?.text().orEmpty() }
 				.ifBlank { el.attr("title") }
-				.ifBlank { el.text().take(48) }
+				.ifBlank { el.text().take(96) }
+				.replace(Regex("\\s+"), " ")
 				.trim()
 				.takeIf { it.isNotEmpty() }
 			listOf("data-video", "data-embed", "data-src", "data-play", "data-player", "data-url", "data-link", "href")
 				.forEach { attr ->
 					val v = el.attr(attr).trim()
 					if (v.isEmpty() || v.startsWith("#") || v.startsWith("javascript:")) return@forEach
-					decodeMaybeBase64(v)?.let { decoded ->
-						val matched = SRC_ATTR_REGEX.findAll(decoded).toList()
-						if (matched.isNotEmpty()) {
-							matched.forEach { m -> record(m.groupValues[1], label) }
-						} else if (decoded.trim().startsWith("http") || decoded.trim().startsWith("//")) {
-							record(decoded.trim(), label)
-						}
-					} ?: record(v, label)
+					val urls = decodeOptionOrAttrPayload(v)
+					if (urls.isNotEmpty()) {
+						urls.forEach { u -> record(u, label, explicit = true) }
+					} else {
+						record(v, label, explicit = true)
+					}
 				}
 		}
 
-		// 2. Direct iframe embeds & data attributes
+		// 3. Direct iframe embeds & data attributes (only overwrite nothing explicit)
 		doc.select("iframe[src], iframe[data-src], [data-video], [data-embed], [data-play], [data-player], [data-url]")
 			.forEach { el ->
 				val label = el.attr("data-player-name")
@@ -142,45 +239,28 @@ public object StreamExtractor {
 					.ifBlank { el.attr("data-name") }
 					.ifBlank { el.attr("data-server") }
 					.ifBlank { el.attr("aria-label") }
-					.ifBlank { el.text().take(36) }
+					.ifBlank { el.text().take(64) }
+					.replace(Regex("\\s+"), " ")
 					.trim()
 					.takeIf { it.isNotEmpty() }
+				val isExplicitAttr = label != null && (
+					el.hasAttr("data-player-name") ||
+						el.hasAttr("data-server-name") ||
+						el.hasAttr("data-name") ||
+						el.hasAttr("data-server")
+					)
 				listOf("src", "data-src", "data-video", "data-embed", "data-play", "data-player", "data-url").forEach { attr ->
 					val v = el.attr(attr).trim()
 					if (v.isNotEmpty()) {
-						decodeMaybeBase64(v)?.let { decoded ->
-							val matched = SRC_ATTR_REGEX.findAll(decoded).toList()
-							if (matched.isNotEmpty()) {
-								matched.forEach { m -> record(m.groupValues[1], label) }
-							} else if (decoded.startsWith("http") || decoded.startsWith("//")) {
-								record(decoded, label)
-							}
-						} ?: record(v, label)
+						val urls = decodeOptionOrAttrPayload(v)
+						if (urls.isNotEmpty()) {
+							urls.forEach { u -> record(u, label, explicit = isExplicitAttr) }
+						} else {
+							record(v, label, explicit = isExplicitAttr)
+						}
 					}
 				}
 			}
-
-		// 2. Base64 or direct <option value="..."> mirrors (AnimeShinobi / Donghua / WP themes)
-		doc.select("select.mirror option[value], select option[value]").forEach { opt ->
-			val rawVal = opt.attr("value").trim()
-			if (rawVal.isEmpty()) return@forEach
-			val optLabel = opt.text().replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }
-			if (rawVal.startsWith("http") || rawVal.startsWith("//")) {
-				record(rawVal, optLabel)
-			} else {
-				val decoded = decodeMaybeBase64(rawVal)
-				if (!decoded.isNullOrBlank()) {
-					var foundAny = false
-					SRC_ATTR_REGEX.findAll(decoded).forEach { m ->
-						foundAny = true
-						record(m.groupValues[1], optLabel)
-					}
-					if (!foundAny && (decoded.trim().startsWith("http") || decoded.trim().startsWith("//"))) {
-						record(decoded.trim(), optLabel)
-					}
-				}
-			}
-		}
 
 		// 3. HTML5 <video> / <source> elements
 		doc.select("video source[src], source[src], video[src]").forEach { srcEl ->
@@ -193,18 +273,34 @@ public object StreamExtractor {
 			if (src.isNotEmpty()) record(src, label)
 		}
 
-		// 4. Inline JS configs (JWPlayer / ArtPlayer / Plyr) & raw direct media URLs
+		// 4. Inline JS configs (JWPlayer / ArtPlayer / Plyr / Video.js / Clappr), escaped iframes & raw direct media URLs
 		val scriptsText = buildString {
 			doc.select("script").forEach { script ->
 				val data = script.data()
 				if (data.isNotBlank()) {
-					append(data)
+					append(unescapeScriptText(data))
 					append('\n')
 				}
 			}
 		}
 		if (scriptsText.isNotEmpty()) {
+			extractQualitySourceObjects(scriptsText).forEach { (url, qualityLabel) ->
+				record(url, qualityLabel)
+			}
 			PLAYER_CONFIG_REGEX.findAll(scriptsText).forEach { m -> record(m.groupValues[1], null) }
+			ATOB_REGEX.findAll(scriptsText).forEach { m ->
+				decodeMaybeBase64(m.groupValues[1])?.let { decoded ->
+					val matched = SRC_ATTR_REGEX.findAll(decoded).toList()
+					if (matched.isNotEmpty()) {
+						matched.forEach { sm -> record(sm.groupValues[1], null) }
+					} else {
+						DIRECT_MEDIA_REGEX.findAll(decoded).forEach { dm -> record(dm.value, null) }
+						if (decoded.trimStart().startsWith("http") || decoded.trimStart().startsWith("//")) {
+							record(decoded.trim(), null)
+						}
+					}
+				}
+			}
 			EMBED_CONFIG_REGEX.findAll(scriptsText).forEach { m ->
 				val candidate = m.groupValues[1]
 				if (isLikelyEmbedHost(candidate) || isDirectMediaUrl(candidate)) {
@@ -230,26 +326,111 @@ public object StreamExtractor {
 			if (referer.isNotBlank()) put("Referer", referer)
 			if (!origin.isNullOrBlank()) put("Origin", origin)
 		}
+		val decodedHtml = unescapeScriptText(html)
 		val out = linkedMapOf<String, ExtractedStream>()
-		PLAYER_CONFIG_REGEX.findAll(html).forEach { m ->
+		val cleanParent = parentLabel?.replace(Regex("\\s+"), " ")?.trim()
+			?.takeIf { !isGenericOrPlaceholderLabel(it) }
+		val qualitySources = extractQualitySourceObjects(decodedHtml)
+			.mapNotNull { (url, qual) ->
+				val norm = normalizeUrl(url, embedUrl) ?: return@mapNotNull null
+				if (isAdOrTrackerUrl(norm)) null else Triple(norm, qual, isDirectMediaUrl(norm))
+			}
+			.distinctBy { it.first }
+		val multipleQualities = qualitySources.size > 1
+		qualitySources.forEach { (normalized, qualityLabel, isDirect) ->
+			val lbl = when {
+				cleanParent != null && multipleQualities && !cleanParent.contains(qualityLabel, ignoreCase = true) ->
+					"$cleanParent • $qualityLabel"
+				cleanParent != null -> cleanParent
+				else -> qualityLabel
+			}
+			out.putIfAbsent(normalized, ExtractedStream(normalized, lbl, isDirect, headers))
+		}
+		val fallbackLabel = cleanParent ?: formatHostLabel(embedUrl)
+		PLAYER_CONFIG_REGEX.findAll(decodedHtml).forEach { m ->
 			val normalized = normalizeUrl(m.groupValues[1], embedUrl) ?: return@forEach
 			if (!isAdOrTrackerUrl(normalized)) {
 				out.putIfAbsent(
 					normalized,
-					ExtractedStream(normalized, parentLabel ?: formatHostLabel(normalized), true, headers),
+					ExtractedStream(normalized, cleanParent ?: formatHostLabel(normalized), true, headers),
 				)
 			}
 		}
-		DIRECT_MEDIA_REGEX.findAll(html).forEach { m ->
+		ATOB_REGEX.findAll(decodedHtml).forEach { m ->
+			decodeMaybeBase64(m.groupValues[1])?.let { inner ->
+				DIRECT_MEDIA_REGEX.findAll(inner).forEach { dm ->
+					val normalized = normalizeUrl(dm.value, embedUrl) ?: return@forEach
+					if (!isAdOrTrackerUrl(normalized)) {
+						out.putIfAbsent(
+							normalized,
+							ExtractedStream(normalized, cleanParent ?: formatHostLabel(normalized), true, headers),
+						)
+					}
+				}
+			}
+		}
+		SRC_ATTR_REGEX.findAll(decodedHtml).forEach { m ->
+			val normalized = normalizeUrl(m.groupValues[1], embedUrl) ?: return@forEach
+			if (!isAdOrTrackerUrl(normalized) && (isDirectMediaUrl(normalized) || isLikelyEmbedHost(normalized))) {
+				out.putIfAbsent(
+					normalized,
+					ExtractedStream(normalized, cleanParent ?: formatHostLabel(normalized), isDirectMediaUrl(normalized), headers),
+				)
+			}
+		}
+		DIRECT_MEDIA_REGEX.findAll(decodedHtml).forEach { m ->
 			val normalized = normalizeUrl(m.value, embedUrl) ?: return@forEach
 			if (!isAdOrTrackerUrl(normalized)) {
 				out.putIfAbsent(
 					normalized,
-					ExtractedStream(normalized, parentLabel ?: formatHostLabel(normalized), true, headers),
+					ExtractedStream(normalized, fallbackLabel.takeIf { cleanParent != null } ?: formatHostLabel(normalized), true, headers),
 				)
 			}
 		}
 		return out.values.toList()
+	}
+
+	/**
+	 * Decodes common inline JS/JSON string escapes (`\/`, `\u003c`, `\u003e`, `\u0026`, `&amp;`, etc.)
+	 * without corrupting normal URLs.
+	 */
+	public fun unescapeScriptText(raw: String): String {
+		if (!raw.contains('\\') && !raw.contains("&lt;") && !raw.contains("&amp;") && !raw.contains("&quot;")) {
+			return raw
+		}
+		val step1 = raw
+			.replace("\\/", "/")
+			.replace("\\\"", "\"")
+			.replace("\\'", "'")
+			.replace("&lt;", "<")
+			.replace("&gt;", ">")
+			.replace("&quot;", "\"")
+			.replace("&#039;", "'")
+			.replace("&amp;", "&")
+		return if (step1.contains("\\u")) {
+			UNICODE_ESCAPE_REGEX.replace(step1) { match ->
+				match.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: match.value
+			}
+		} else {
+			step1
+		}
+	}
+
+	private fun extractQualitySourceObjects(text: String): List<Pair<String, String>> {
+		val out = mutableListOf<Pair<String, String>>()
+		QUALITY_SOURCE_OBJECT_REGEX.findAll(text).forEach { m ->
+			val rawUrl = m.groupValues[1].ifBlank { m.groupValues[4] }.trim()
+			val rawQual = m.groupValues[2].ifBlank { m.groupValues[3] }.trim()
+			if (rawUrl.isNotEmpty() && isDirectMediaUrl(rawUrl)) {
+				val label = when {
+					rawQual.matches(Regex("""^\d{3,4}$""")) -> "${rawQual}p"
+					rawQual.isNotBlank() -> rawQual
+					else -> formatHostLabel(rawUrl)
+				}
+				out += rawUrl to label
+			}
+		}
+		return out
 	}
 
 	public fun decodeMaybeBase64(raw: String): String? {
@@ -290,7 +471,9 @@ public object StreamExtractor {
 		return listOf(
 			"embed", "player", "dailymotion", "ok.ru", "odysee", "rumble", "dood",
 			"streamtape", "vidhide", "mixdrop", "mp4upload", "streamwish", "voe.",
-			"filemoon", "luluvdo", "vidmoly", "sibnet", "mega.nz",
+			"filemoon", "luluvdo", "vidmoly", "sibnet", "mega.nz", "megacloud",
+			"vidcloud", "rabbitstream", "kwik", "sendvid", "yourupload",
+			"vk.com/video", "drive.google.com", "vidstreaming", "streamlare",
 		).any { lower.contains(it) }
 	}
 
@@ -332,6 +515,16 @@ public object StreamExtractor {
 			lower.contains("vidmoly") -> "VidMoly"
 			lower.contains("sibnet") -> "Sibnet"
 			lower.contains("voe.") -> "VOE"
+			lower.contains("megacloud") -> "MegaCloud"
+			lower.contains("vidcloud") -> "VidCloud"
+			lower.contains("rabbitstream") -> "RabbitStream"
+			lower.contains("kwik") -> "Kwik"
+			lower.contains("sendvid") -> "SendVid"
+			lower.contains("yourupload") -> "YourUpload"
+			lower.contains("vk.com/video") -> "VK Video"
+			lower.contains("drive.google.com") -> "Google Drive"
+			lower.contains("streamlare") -> "Streamlare"
+			lower.contains("vidstreaming") -> "VidStreaming"
 			else -> runCatching {
 				URI(url).host?.removePrefix("www.")?.substringBefore('.')
 					?.replaceFirstChar { it.uppercase() }

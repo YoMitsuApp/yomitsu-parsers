@@ -787,54 +787,10 @@ internal class QidianParser(context: MangaLoaderContext) :
 
 	override suspend fun getPageUrl(page: MangaPage): String {
 		val absUrl = page.url.toAbsoluteUrl(domain)
-		val doc = webClient.httpGet(absUrl).parseHtml()
-		val data = parseSsrJson(doc)
-		val chapterInfo = data?.optJSONObject("chapterInfo")
-		val ssrContent = chapterInfo?.getStringOrNull("content")?.trim()
-		if (!ssrContent.isNullOrEmpty()) {
-			val chTitle = chapterInfo.getStringOrNull("chapterName")?.trim()
-			val isVipLocked = chapterInfo.optInt("vipStatus", 0) == 1 && chapterInfo.optInt("isBuy", 0) == 0
-			val parsedBody = org.jsoup.Jsoup.parseBodyFragment(ssrContent).body()
-			val paragraphs = parsedBody.select("p")
-				.map { it.text().replace('\u3000', ' ').trim() }
-				.filter { it.isNotEmpty() }
-			val bodyText = if (paragraphs.isNotEmpty()) {
-				paragraphs.joinToString("\n\n")
-			} else {
-				parsedBody.text().replace('\u3000', ' ').trim()
-			}
-			val html = buildString {
-				if (!chTitle.isNullOrEmpty()) {
-					append("<h2>").append(org.jsoup.nodes.Entities.escape(chTitle)).append("</h2>\n")
-				}
-				append(NovelChapterCleaner.plainTextToHtml(bodyText))
-				if (isVipLocked) {
-					append("\n<p><em>[VIP chapter on Qidian — preview only. Sign in or subscribe on qidian.com to unlock the full chapter.]</em></p>")
-				}
-				val authorSay = chapterInfo.getStringOrNull("authorSay")?.trim()
-				if (!authorSay.isNullOrEmpty()) {
-					append("\n<hr/>\n<p><strong>Author Note:</strong> ")
-					append(org.jsoup.nodes.Entities.escape(authorSay))
-					append("</p>")
-				}
-			}
-			return context.htmlPageUrl(html)
-		}
-		// Desktop www.qidian.com SSR fallback: exclude sibling `.review-count` spans via `span.content-text`
-		val desktopSpans = doc.select("main.content p > span.content-text")
-		if (desktopSpans.isNotEmpty()) {
-			val chTitle = doc.selectFirst("h1.title")?.text()?.trim()
-			val bodyText = desktopSpans
-				.map { it.text().replace('\u3000', ' ').trim() }
-				.filter { it.isNotEmpty() }
-				.joinToString("\n\n")
-			val html = buildString {
-				if (!chTitle.isNullOrEmpty()) {
-					append("<h2>").append(org.jsoup.nodes.Entities.escape(chTitle)).append("</h2>\n")
-				}
-				append(NovelChapterCleaner.plainTextToHtml(bodyText))
-			}
-			return context.htmlPageUrl(html)
+		val rawHtml = webClient.httpGet(absUrl).use { it.body.string() }
+		val parsed = QidianChapterExtractor.extractFromHtml(rawHtml, absUrl)
+		if (parsed.html.isNotEmpty()) {
+			return context.htmlPageUrl(parsed.html)
 		}
 		return super.getPageUrl(page)
 	}
