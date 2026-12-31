@@ -728,12 +728,21 @@ internal class QidianParser(context: MangaLoaderContext) :
 		val doc = webClient.httpGet(detailUrl).parseHtml()
 		val data = parseSsrJson(doc)
 		val catalogChapters = if (bookId != null) {
+			// 1. Mobile SSR catalog JSON payload
 			runCatching {
 				val catDoc = webClient.httpGet("https://$domain/book/$bookId/catalog/").parseHtml()
 				parseCatalogVolumes(parseSsrJson(catDoc), bookId).ifEmpty {
 					parseDesktopCatalogVolumes(catDoc, bookId)
 				}
 			}.getOrNull().orEmpty().ifEmpty {
+				// 2. Qidian JSON category AJAX API (complete multi-volume TOC)
+				runCatching {
+					val rawJson = webClient.httpGet("https://www.qidian.com/ajax/book/category?bookId=$bookId").use { it.body.string() }
+					val dataObj = org.json.JSONObject(rawJson).optJSONObject("data")
+					parseCatalogVolumes(dataObj, bookId)
+				}.getOrNull().orEmpty()
+			}.ifEmpty {
+				// 3. Desktop HTML catalog fallback
 				runCatching {
 					val deskCat = webClient.httpGet("https://www.qidian.com/book/$bookId/catalog/").parseHtml()
 					parseDesktopCatalogVolumes(deskCat, bookId)

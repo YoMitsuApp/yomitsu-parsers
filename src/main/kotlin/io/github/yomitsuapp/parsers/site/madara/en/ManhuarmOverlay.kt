@@ -27,6 +27,10 @@ public data class BubbleOverlayBox(
 	public val fontSize: Float? = null,
 	public val isSign: Boolean = false,
 	public val bgColor: String? = null,
+	public val fontWeight: String? = null,
+	public val fontStyle: String? = null,
+	public val textTransform: String? = null,
+	public val fontScale: Float = 1.0f,
 )
 
 /**
@@ -320,6 +324,10 @@ public object ManhuarmOverlayParser {
 					fontSize = fs,
 					isSign = el.attr("data-kind").equals("sign", ignoreCase = true),
 					bgColor = el.attr("data-bg").ifBlank { extractStyleProp(style, "background-color") },
+					fontWeight = el.attr("data-weight").ifBlank { extractStyleProp(style, "font-weight") },
+					fontStyle = el.attr("data-style").ifBlank { extractStyleProp(style, "font-style") },
+					textTransform = el.attr("data-transform").ifBlank { extractStyleProp(style, "text-transform") },
+					fontScale = el.attr("data-font-scale").toFloatOrNull() ?: if (el.attr("data-kind").equals("sign", ignoreCase = true)) 1.15f else 1.0f,
 				),
 			)
 		}
@@ -465,6 +473,10 @@ public object ManhuarmOverlayParser {
 			fontSize = fs,
 			isSign = b.optString("kind").equals("sign", ignoreCase = true),
 			bgColor = b.optString("bgColor").ifBlank { b.optString("bg").ifBlank { b.optString("background").ifBlank { null } } },
+			fontWeight = b.optString("fontWeight").ifBlank { null },
+			fontStyle = b.optString("fontStyle").ifBlank { null },
+			textTransform = b.optString("textTransform").ifBlank { null },
+			fontScale = b.optDouble("fontScale", 1.0).toFloat().takeIf { !it.isNaN() && it > 0f } ?: 1.0f,
 		)
 	}
 

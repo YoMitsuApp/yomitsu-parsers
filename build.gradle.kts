@@ -170,6 +170,16 @@ dependencies {
 
 tasks.register<ReportGenerateTask>("generateTestsReport")
 
+tasks.register<JavaExec>("runSourceHealthBot") {
+    group = "verification"
+    description = "Runs the 3-step SourceHealthCheckBot across all 6 panels and writes registry/source_health.json."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("io.github.yomitsuapp.parsers.health.SourceHealthCheckBot")
+    val outProp = providers.gradleProperty("outPath").orElse("build/source_health.json")
+    val maxProp = providers.gradleProperty("maxSources").orElse("60")
+    args(outProp.get(), maxProp.get())
+}
+
 // ---- Parsers an application downloads after it is built: see docs/BUNDLE.md ----
 
 val parsersApiVersion: Int = Regex("""const val VERSION: Int = (\d+)""")

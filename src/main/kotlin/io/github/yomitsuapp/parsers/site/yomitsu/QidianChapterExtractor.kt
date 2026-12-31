@@ -30,7 +30,7 @@ public data class ParsedQidianChapter(
 public object QidianChapterExtractor {
 
 	public const val VIP_NOTICE_MARKER: String =
-		"[VIP chapter on Qidian — preview only. Sign in or subscribe on qidian.com to unlock the full chapter.]"
+		"[VIP Chapter: Showing all available free preview text. Log in or subscribe on Qidian to read the full chapter.]"
 
 	private val G_DATA_REGEX = Regex("""(?:var|let|const|window\.)?\s*g_data\s*=\s*(\{[\s\S]*?\})\s*;""")
 	private val INITIAL_STATE_REGEX = Regex("""window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*;""")
@@ -153,6 +153,8 @@ public object QidianChapterExtractor {
 
 		val paragraphs = mutableListOf<String>()
 		val rawContent = chapterInfo.optString("content").trim()
+			.ifBlank { chapterInfo.optString("previewContent").trim() }
+			.ifBlank { chapterInfo.optString("freeContent").trim() }
 		if (rawContent.isNotEmpty() && rawContent != "null") {
 			val body = Jsoup.parseBodyFragment(rawContent).body()
 			val pList = body.select("p").map { it.text().replace('\u3000', ' ').trim() }.filter { it.isNotEmpty() }
@@ -166,7 +168,9 @@ public object QidianChapterExtractor {
 			}
 		}
 		if (paragraphs.isEmpty()) {
-			val contentsArr: JSONArray? = chapterInfo.optJSONArray("contents") ?: chapterInfo.optJSONArray("paragraphs")
+			val contentsArr: JSONArray? = chapterInfo.optJSONArray("contents")
+				?: chapterInfo.optJSONArray("paragraphs")
+				?: chapterInfo.optJSONArray("previewParagraphs")
 			if (contentsArr != null) {
 				for (i in 0 until contentsArr.length()) {
 					val item = contentsArr.opt(i)
@@ -179,6 +183,8 @@ public object QidianChapterExtractor {
 				}
 			}
 		}
+		// Never discard visible preview paragraphs when a VIP chapter carries free text above the paywall.
+		if (isVipLocked && paragraphs.isEmpty() && domVip) return null
 		if (paragraphs.isEmpty()) return null
 
 		val authorNote = chapterInfo.optString("authorSay").trim().takeIf { it.isNotEmpty() && it != "null" }
@@ -205,7 +211,7 @@ public object QidianChapterExtractor {
 		}
 		append(NovelChapterCleaner.plainTextToHtml(paragraphs.joinToString("\n\n")))
 		if (isVipLocked) {
-			append("\n<p><em>").append(VIP_NOTICE_MARKER).append("</em></p>")
+			append("\n\n<hr/>\n<p><em>").append(VIP_NOTICE_MARKER).append("</em></p>")
 		}
 		if (!authorNote.isNullOrEmpty()) {
 			append("\n<hr/>\n<p><strong>Author Note:</strong> ")
