@@ -73,8 +73,8 @@ public class UniversalMediaParser(
 			.ifEmpty { manga.authors }
 		val desc = selectFirstSafe(doc, rule.ruleBookInfo.intro)?.text()?.trim()?.nullIfEmpty() ?: manga.description
 		val cover = selectFirstSafe(doc, rule.ruleBookInfo.coverUrl)?.let { el ->
-			if (el.tagName() == "meta") el.attr("content").trim().nullIfEmpty()
-			else el.attrAsAbsoluteUrlOrNull("data-src") ?: el.src()
+			if (el.tagName() == "meta") el.attr("content").trim().nullIfEmpty()?.let { resolveAbsUrl(absUrl, it) }
+			else extractBestImageUrl(el, absUrl)
 		} ?: manga.coverUrl
 		val tags = selectSafe(doc, rule.ruleBookInfo.tags).mapNotNullTo(linkedSetOf()) { el ->
 			val lbl = el.text().trim().nullIfEmpty() ?: return@mapNotNullTo null
@@ -151,16 +151,33 @@ public class UniversalMediaParser(
 	}
 
 	private fun parseCards(doc: Document, rule: LegadoSourceRule): List<Manga> {
+		val pageUrl = doc.location().ifBlank { "https://$domain/" }
 		val cards = selectSafe(doc, rule.ruleSearch.itemList)
 		val seen = hashSetOf<String>()
 		return cards.mapNotNull { card ->
-			val link = selectFirstSafe(card, rule.ruleSearch.itemUrl)
-				?: card.takeIf { it.tagName() == "a" && it.hasAttr("href") }
+			val link = card.takeIf { it.tagName() == "a" && it.hasAttr("href") }
+				?: selectFirstSafe(card, rule.ruleSearch.itemUrl)
 				?: return@mapNotNull null
-			val relUrl = link.attrAsRelativeUrl("href").nullIfEmpty() ?: return@mapNotNull null
-			if (relUrl == "/" || relUrl.startsWith("#") || relUrl.startsWith("javascript:") || !seen.add(relUrl)) {
+			val rawHref = link.attr("href").trim().nullIfEmpty() ?: return@mapNotNull null
+			if (rawHref == "/" || rawHref.startsWith("#") || rawHref.startsWith("javascript:")) {
 				return@mapNotNull null
 			}
+			val absHref = resolveAbsUrl(pageUrl, rawHref) ?: return@mapNotNull null
+			val relUrl = runCatching {
+				val uri = URI(absHref)
+				val baseHost = domain.removePrefix("www.").lowercase()
+				val linkHost = uri.host?.removePrefix("www.")?.lowercase().orEmpty()
+				if (linkHost == baseHost) {
+					val pq = buildString {
+						append(uri.rawPath?.ifEmpty { "/" } ?: "/")
+						if (!uri.rawQuery.isNullOrEmpty()) append('?').append(uri.rawQuery)
+					}
+					pq
+				} else {
+					absHref
+				}
+			}.getOrDefault(link.attrAsRelativeUrl("href").ifBlank { absHref })
+			if (!seen.add(relUrl)) return@mapNotNull null
 			val img = selectFirstSafe(card, rule.ruleSearch.coverUrl)
 			val title = (
 				selectFirstSafe(card, rule.ruleSearch.name)?.text()?.trim()?.nullIfEmpty()
@@ -168,18 +185,13 @@ public class UniversalMediaParser(
 					?: img?.attr("alt")?.trim()?.nullIfEmpty()
 					?: link.text().trim().nullIfEmpty()
 				) ?: return@mapNotNull null
-			val cover = listOfNotNull(
-				img?.attrAsAbsoluteUrlOrNull("data-src"),
-				img?.attrAsAbsoluteUrlOrNull("data-lazy-src"),
-				img?.attrAsAbsoluteUrlOrNull("data-original"),
-				img?.src(),
-			).firstOrNull { !it.startsWith("data:", ignoreCase = true) }
+			val cover = img?.let { extractBestImageUrl(it, pageUrl) }
 			Manga(
 				id = generateUid(relUrl),
 				title = title,
 				altTitles = emptySet(),
 				url = relUrl,
-				publicUrl = relUrl.toAbsoluteUrl(domain),
+				publicUrl = absHref,
 				rating = RATING_UNKNOWN,
 				contentRating = siteConfig.effectiveContentRating,
 				coverUrl = cover,
@@ -311,6 +323,33 @@ public class UniversalMediaParser(
 				seen += abs
 			}
 			return seen.toList()
+		}
+
+		private fun resolveAbsUrl(pageUrl: String, candidate: String): String? {
+			val trimmed = candidate.trim()
+			if (trimmed.isEmpty() || trimmed.startsWith("data:", ignoreCase = true)) return null
+			return when {
+				trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+				trimmed.startsWith("//") -> "https:$trimmed"
+				else -> runCatching { URI(pageUrl).resolve(trimmed).toString() }.getOrNull()
+			}
+		}
+
+		private fun extractBestImageUrl(img: org.jsoup.nodes.Element, pageUrl: String): String? {
+			val candidates = listOfNotNull(
+				img.attr("data-src").trim().takeIf { it.isNotEmpty() },
+				img.attr("data-lazy-src").trim().takeIf { it.isNotEmpty() },
+				img.attr("data-original").trim().takeIf { it.isNotEmpty() },
+				img.attr("data-cfsrc").trim().takeIf { it.isNotEmpty() },
+				pickHighestSrcSet(img.attr("srcset")),
+				img.attr("src").trim().takeIf { it.isNotEmpty() },
+				img.src(),
+			)
+			for (cand in candidates) {
+				if (cand.startsWith("data:", ignoreCase = true)) continue
+				resolveAbsUrl(pageUrl, cand)?.let { return it }
+			}
+			return null
 		}
 
 		private fun pickHighestSrcSet(srcset: String): String? {

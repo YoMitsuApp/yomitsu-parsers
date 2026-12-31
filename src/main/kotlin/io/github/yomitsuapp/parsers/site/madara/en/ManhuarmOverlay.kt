@@ -3,7 +3,9 @@ package io.github.yomitsuapp.parsers.site.madara.en
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import java.net.URI
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 
 /**
@@ -24,7 +26,164 @@ public data class BubbleOverlayBox(
 	public val outlineColor: String? = null,
 	public val fontSize: Float? = null,
 	public val isSign: Boolean = false,
+	public val bgColor: String? = null,
 )
+
+/**
+ * Thread-safe in-memory cache of extracted `manhuarm.com` / `manhuarmmtl.com` speech-bubble boxes,
+ * keyed simultaneously by:
+ * 1. Canonical image URL (scheme, query, fragment, and CDN host stripped to normalized path)
+ * 2. `(canonicalChapterUrl, pageIndex)` fallback
+ * 3. `(canonicalChapterUrl, fileName)` fallback
+ *
+ * Shared by Android (`ManhuarmBubbleCompositor`) and Desktop (`DesktopManhuarmCompositor`).
+ */
+public object ManhuarmOverlayCache {
+
+	private const val MAX_CHAPTERS = 48
+
+	private val byCanonicalImage = ConcurrentHashMap<String, List<BubbleOverlayBox>>()
+	private val byChapterPageIndex = ConcurrentHashMap<String, List<BubbleOverlayBox>>()
+	private val byChapterFileName = ConcurrentHashMap<String, List<BubbleOverlayBox>>()
+	private val chapterInsertOrder = ArrayDeque<String>()
+	private val chapterKeysIndex = ConcurrentHashMap<String, MutableSet<String>>()
+
+	public fun canonicalChapterKey(url: String): String {
+		val stripped = url.substringBefore('#').substringBefore('?').trim()
+		val uri = runCatching { URI(stripped) }.getOrNull()
+		val path = (uri?.path ?: stripped).lowercase().trimEnd('/')
+		return path.ifEmpty { stripped.lowercase() }
+	}
+
+	public fun canonicalImageKey(url: String): String {
+		val stripped = url.substringBefore('#').substringBefore('?').trim()
+		val uri = runCatching { URI(stripped) }.getOrNull()
+		val rawPath = uri?.path?.takeIf { it.isNotBlank() } ?: stripped
+		return rawPath.lowercase().replace(Regex("""/+"""), "/")
+	}
+
+	public fun putPage(
+		chapterUrl: String,
+		imageUrl: String?,
+		pageIndex: Int?,
+		boxes: List<BubbleOverlayBox>,
+	) {
+		if (boxes.isEmpty()) return
+		val chKey = canonicalChapterKey(chapterUrl)
+		val trackedKeys = trackChapter(chKey)
+		val copy = boxes.toList()
+		if (!imageUrl.isNullOrBlank()) {
+			val imgKey = canonicalImageKey(imageUrl)
+			if (imgKey.isNotEmpty()) {
+				byCanonicalImage[imgKey] = copy
+				trackedKeys.add("img:$imgKey")
+			}
+			val fileName = imgKey.substringAfterLast('/')
+			if (fileName.isNotEmpty()) {
+				val fk = "$chKey::$fileName"
+				byChapterFileName[fk] = copy
+				trackedKeys.add("file:$fk")
+			}
+		}
+		if (pageIndex != null && pageIndex >= 0) {
+			val ik = "$chKey::#$pageIndex"
+			byChapterPageIndex[ik] = copy
+			trackedKeys.add("idx:$ik")
+		}
+	}
+
+	public fun putChapterMap(chapterUrl: String, map: Map<String, List<BubbleOverlayBox>>) {
+		if (map.isEmpty()) return
+		val chKey = canonicalChapterKey(chapterUrl)
+		val trackedKeys = trackChapter(chKey)
+		for ((k, boxes) in map) {
+			if (boxes.isEmpty()) continue
+			val copy = boxes.toList()
+			val normK = k.trim().lowercase()
+			if (normK.startsWith("idx:")) {
+				val idx = normK.removePrefix("idx:").toIntOrNull()
+				if (idx != null && idx >= 0) {
+					val ik = "$chKey::#$idx"
+					byChapterPageIndex[ik] = copy
+					trackedKeys.add("idx:$ik")
+				}
+			} else if (normK.contains('/')) {
+				val imgKey = canonicalImageKey(normK)
+				byCanonicalImage[imgKey] = copy
+				trackedKeys.add("img:$imgKey")
+				val fileName = imgKey.substringAfterLast('/')
+				if (fileName.isNotEmpty()) {
+					val fk = "$chKey::$fileName"
+					byChapterFileName[fk] = copy
+					trackedKeys.add("file:$fk")
+				}
+			} else {
+				val fk = "$chKey::$normK"
+				byChapterFileName[fk] = copy
+				trackedKeys.add("file:$fk")
+			}
+		}
+	}
+
+	public fun get(
+		chapterUrl: String?,
+		imageUrl: String?,
+		pageIndex: Int? = null,
+		fileName: String? = null,
+	): List<BubbleOverlayBox> {
+		if (!imageUrl.isNullOrBlank()) {
+			val imgKey = canonicalImageKey(imageUrl)
+			byCanonicalImage[imgKey]?.takeIf { it.isNotEmpty() }?.let { return it }
+		}
+		val chKey = chapterUrl?.takeIf { it.isNotBlank() }?.let(::canonicalChapterKey)
+		if (chKey != null) {
+			if (pageIndex != null && pageIndex >= 0) {
+				byChapterPageIndex["$chKey::#$pageIndex"]?.takeIf { it.isNotEmpty() }?.let { return it }
+			}
+			val resolvedFile = fileName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+				?: imageUrl?.let(::canonicalImageKey)?.substringAfterLast('/')?.takeIf { it.isNotEmpty() }
+			if (resolvedFile != null) {
+				byChapterFileName["$chKey::$resolvedFile"]?.takeIf { it.isNotEmpty() }?.let { return it }
+				val underscoreKey = resolvedFile.replace('.', '_')
+				byChapterFileName["$chKey::$underscoreKey"]?.takeIf { it.isNotEmpty() }?.let { return it }
+				val stemKey = resolvedFile.substringBeforeLast('.')
+				byChapterFileName["$chKey::$stemKey"]?.takeIf { it.isNotEmpty() }?.let { return it }
+			}
+		}
+		return emptyList()
+	}
+
+	public fun clear() {
+		synchronized(chapterInsertOrder) {
+			chapterInsertOrder.clear()
+		}
+		chapterKeysIndex.clear()
+		byCanonicalImage.clear()
+		byChapterPageIndex.clear()
+		byChapterFileName.clear()
+	}
+
+	private fun trackChapter(chKey: String): MutableSet<String> {
+		val set = chapterKeysIndex.computeIfAbsent(chKey) { ConcurrentHashMap.newKeySet() }
+		synchronized(chapterInsertOrder) {
+			if (!chapterInsertOrder.contains(chKey)) {
+				chapterInsertOrder.addLast(chKey)
+				while (chapterInsertOrder.size > MAX_CHAPTERS) {
+					val evicted = chapterInsertOrder.removeFirst()
+					val keys = chapterKeysIndex.remove(evicted).orEmpty()
+					for (entry in keys) {
+						when {
+							entry.startsWith("img:") -> byCanonicalImage.remove(entry.removePrefix("img:"))
+							entry.startsWith("idx:") -> byChapterPageIndex.remove(entry.removePrefix("idx:"))
+							entry.startsWith("file:") -> byChapterFileName.remove(entry.removePrefix("file:"))
+						}
+					}
+				}
+			}
+		}
+		return set
+	}
+}
 
 /**
  * Shared parser for `manhuarm.com` / `manhuarmmtl.com` blank speech-bubble text overlays.
@@ -156,10 +315,11 @@ public object ManhuarmOverlayParser {
 					text = text,
 					normalized = isPercent,
 					centerAligned = isCenterAligned,
-					fillColor = el.attr("data-fill").ifBlank { null },
+					fillColor = el.attr("data-fill").ifBlank { extractStyleProp(style, "color") },
 					outlineColor = el.attr("data-outline").ifBlank { null },
 					fontSize = fs,
 					isSign = el.attr("data-kind").equals("sign", ignoreCase = true),
+					bgColor = el.attr("data-bg").ifBlank { extractStyleProp(style, "background-color") },
 				),
 			)
 		}
@@ -300,11 +460,18 @@ public object ManhuarmOverlayParser {
 			text = text,
 			normalized = normalized,
 			centerAligned = b.has("centerX") || b.optBoolean("centered", false),
-			fillColor = b.optString("fill").ifBlank { null },
+			fillColor = b.optString("fill").ifBlank { b.optString("color").ifBlank { null } },
 			outlineColor = b.optString("outline").ifBlank { null },
 			fontSize = fs,
 			isSign = b.optString("kind").equals("sign", ignoreCase = true),
+			bgColor = b.optString("bgColor").ifBlank { b.optString("bg").ifBlank { b.optString("background").ifBlank { null } } },
 		)
+	}
+
+	private fun extractStyleProp(style: String, prop: String): String? {
+		val match = Regex("""(?:^|;)\s*${Regex.escape(prop)}\s*:\s*([^;]+)""", RegexOption.IGNORE_CASE)
+			.find(style) ?: return null
+		return match.groupValues[1].trim().takeIf { it.isNotEmpty() && !it.equals("transparent", ignoreCase = true) }
 	}
 
 	private fun extractStylePx(style: String, prop: String): Float? {

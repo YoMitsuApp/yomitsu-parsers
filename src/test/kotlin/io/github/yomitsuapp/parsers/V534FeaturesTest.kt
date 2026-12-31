@@ -116,7 +116,7 @@ class V534FeaturesTest {
 										"chapterName": "Chapter 1 Awakening",
 										"vipStatus": 0,
 										"isBuy": 0,
-										"content": "<p>First paragraph with plenty of story context to satisfy full chapter length checks.</p><p>Second paragraph continuing the cultivation journey across the starry sky realm.</p>",
+										"content": "<p>First paragraph with plenty of story context to satisfy full chapter length checks across the vast ancient cultivation continent and distant starry realms.</p><p>Second paragraph continuing the cultivation journey across the starry sky realm as Lin Feng tempered his sword intent beneath the thunder tribulation clouds.</p><p>Third paragraph describing the ancient sect elders gathering around the jade pavilion while the spirit veins beneath the mountain erupted with shimmering qi.</p><p>Fourth paragraph completing the full chapter text so the static SSR extractor exceeds both four paragraphs and six hundred characters without needing WebView hydration.</p>",
 										"authorSay": "Thanks for reading!"
 									}
 								}
@@ -128,7 +128,7 @@ class V534FeaturesTest {
 		""".trimIndent()
 		val ssrParsed = QidianChapterExtractor.extractFromHtml(ssrHtml, "https://m.qidian.com/chapter/1/2/")
 		assertEquals("Chapter 1 Awakening", ssrParsed.title)
-		assertEquals(2, ssrParsed.paragraphs.size)
+		assertEquals(4, ssrParsed.paragraphs.size)
 		assertFalse(ssrParsed.isVipLocked)
 		assertFalse(ssrParsed.needsWebViewHydration)
 		assertEquals("Thanks for reading!", ssrParsed.authorNote)
@@ -148,14 +148,16 @@ class V534FeaturesTest {
 			<html><body>
 				<div id="j_chapterBox">
 					<h1 class="j_chapterName">Desktop Chapter</h1>
-					<p><span class="content-text">This is a desktop hydrated paragraph that is rendered inside span content-text cleanly.</span></p>
-					<p><span class="content-text">And here is a second desktop hydrated paragraph confirming extraction works post-captcha.</span></p>
+					<p><span class="content-text">This is a desktop hydrated paragraph that is rendered inside span content-text cleanly with abundant narrative detail across the chapter opening scene.</span></p>
+					<p><span class="content-text">And here is a second desktop hydrated paragraph confirming extraction works post-captcha when the reader DOM mounts all span elements inside the main box.</span></p>
+					<p><span class="content-text">A third hydrated paragraph follows as the protagonist activates the primordial formation array, casting luminous runes across the vaulted cavern ceiling above.</span></p>
+					<p><span class="content-text">Finally a fourth hydrated paragraph pushes the chapter well past six hundred characters, confirming QidianChapterExtractor marks complete chapters ready.</span></p>
 				</div>
 			</body></html>
 		""".trimIndent()
 		val domParsed = QidianChapterExtractor.extractFromHtml(desktopDomHtml, "https://www.qidian.com/chapter/1/10/")
 		assertEquals("Desktop Chapter", domParsed.title)
-		assertEquals(2, domParsed.paragraphs.size)
+		assertEquals(4, domParsed.paragraphs.size)
 		assertFalse(domParsed.needsWebViewHydration)
 
 		val truncatedHtml = """

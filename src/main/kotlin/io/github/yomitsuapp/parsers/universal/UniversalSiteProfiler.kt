@@ -74,7 +74,7 @@ public class UniversalSiteProfiler(
 					message = "Verification required — open in Built-in Browser and tap Retry.",
 				)
 			}
-			val homeHtml = homeOutcome.html
+			var homeHtml = homeOutcome.html
 			if (homeHtml.isNullOrBlank()) {
 				return@withPermit SiteProfileResult(
 					stage = ProfileStage.FAILED,
@@ -82,8 +82,30 @@ public class UniversalSiteProfiler(
 				)
 			}
 
-			val homeDoc = Jsoup.parse(homeHtml, normalizedUrl)
-			val bestCard = pickBestCardRule(homeDoc)
+			var homeDoc = Jsoup.parse(homeHtml, normalizedUrl)
+			var bestCard = pickBestCardRule(homeDoc)
+
+			// If static HTML yields < 3 valid series cards (common for SPA/Next.js/client-hydrated sites),
+			// invoke the optional offscreen WebView renderer to obtain the hydrated DOM before giving up.
+			if (bestCard.count < 3 && pageFetcher != null && !homeOutcome.fromPageFetcher) {
+				onStage(ProfileStage.PROFILING, "Rendering page scripts...")
+				val renderedHtml = runCatching { pageFetcher.invoke(normalizedUrl) }.getOrNull()
+				if (!renderedHtml.isNullOrBlank()) {
+					if (looksLikeChallenge(renderedHtml)) {
+						return@withPermit SiteProfileResult(
+							stage = ProfileStage.NEEDS_VERIFICATION,
+							message = "Verification required — open in Built-in Browser and tap Retry.",
+						)
+					}
+					val renderedDoc = Jsoup.parse(renderedHtml, normalizedUrl)
+					val renderedBest = pickBestCardRule(renderedDoc)
+					if (renderedBest.count > bestCard.count) {
+						homeHtml = renderedHtml
+						homeDoc = renderedDoc
+						bestCard = renderedBest
+					}
+				}
+			}
 			val catalogTemplate = detectPaginationTemplate(normalizedUrl, bestCard.selector)
 			val searchTemplate = detectSearchTemplate(normalizedUrl)
 
@@ -178,6 +200,7 @@ public class UniversalSiteProfiler(
 		val html: String? = null,
 		val isChallenge: Boolean = false,
 		val error: String? = null,
+		val fromPageFetcher: Boolean = false,
 	)
 
 	private suspend fun fetchHtml(url: String): FetchOutcome {
@@ -190,9 +213,10 @@ public class UniversalSiteProfiler(
 		val direct = runCatching {
 			httpClient.newCall(req).execute().use { resp ->
 				val body = resp.body.string()
-				val cf = resp.code in setOf(403, 503) && looksLikeChallenge(body)
+				val cf = (resp.code in setOf(403, 503) && (looksLikeChallenge(body) || body.length < 4096)) ||
+					looksLikeChallenge(body)
 				if (cf) {
-					FetchOutcome(isChallenge = true)
+					FetchOutcome(isChallenge = true, error = "HTTP ${resp.code}")
 				} else if (resp.isSuccessful && body.isNotBlank()) {
 					FetchOutcome(html = body)
 				} else {
@@ -203,13 +227,14 @@ public class UniversalSiteProfiler(
 
 		if (direct.html != null && !direct.isChallenge) return direct
 
-		// Optional host-provided passive WebView JS render fallback (no captcha solving/bypassing).
+		// Optional host-provided passive WebView JS render fallback (no captcha solving/bypassing;
+		// reuses already-cleared CookieManager session cookies and aborts immediately if challenged).
 		val wvHtml = pageFetcher?.let { fetcher -> runCatching { fetcher(url) }.getOrNull() }
 		if (!wvHtml.isNullOrBlank()) {
 			return if (looksLikeChallenge(wvHtml)) {
-				FetchOutcome(isChallenge = true)
+				FetchOutcome(isChallenge = true, fromPageFetcher = true)
 			} else {
-				FetchOutcome(html = wvHtml)
+				FetchOutcome(html = wvHtml, fromPageFetcher = true)
 			}
 		}
 		return direct
@@ -255,7 +280,81 @@ public class UniversalSiteProfiler(
 				best = c.copy(count = valid.size, sampleSeriesUrl = firstLink)
 			}
 		}
-		return best ?: CardCandidate("article, .item", "h2, h3, .title, a", "a[href]", "img", 0, null)
+		val structural = if ((best?.count ?: 0) < 3) detectRepeatingCardRule(doc) else null
+		val winner = when {
+			structural != null && (best == null || structural.count > best.count) -> structural
+			else -> best
+		}
+		return winner ?: CardCandidate("article, .item", "h2, h3, .title, a", "a[href]", "img", 0, null)
+	}
+
+	/**
+	 * Generic structural fallback detecting repeating sibling cards containing `(<a> + <img> + title)`
+	 * when common WordPress/Madara/MangaStream/DooPlay selectors yield fewer than 3 valid cards.
+	 */
+	private fun detectRepeatingCardRule(doc: Document): CardCandidate? {
+		var bestParentScore = -1
+		var bestCandidate: CardCandidate? = null
+		val excludedAncestors = setOf("header", "nav", "footer")
+		for (parent in doc.select("div, ul, section, main")) {
+			if (parent.parents().any { it.tagName().lowercase() in excludedAncestors }) continue
+			val children = parent.children()
+			if (children.size < 3) continue
+			val grouped = children.groupBy { child ->
+				val primaryClass = child.classNames()
+					.firstOrNull { it.isNotBlank() && it.matches(Regex("[A-Za-z_-][A-Za-z0-9_-]*")) }
+				child.tagName().lowercase() to primaryClass
+			}
+			for ((key, group) in grouped) {
+				if (group.size < 3) continue
+				val valid = group.filter { el ->
+					val a = el.takeIf { it.tagName() == "a" && it.hasAttr("href") }
+						?: el.selectFirst("a[href]")
+						?: return@filter false
+					val href = a.attr("href").trim()
+					if (href.isEmpty() || href == "/" || href.startsWith("#") || href.startsWith("javascript:")) {
+						return@filter false
+					}
+					val hasImg = el.selectFirst("img") != null
+					val label = el.selectFirst("h1, h2, h3, h4, .title, .name")?.text()?.trim()
+						?: a.attr("title").trim().ifBlank { null }
+						?: el.selectFirst("img")?.attr("alt")?.trim().orEmpty()
+							.ifBlank { el.text().trim() }
+					hasImg && label.length >= 2
+				}
+				if (valid.size < 3) continue
+				val (childTag, childClass) = key
+				val parentClass = parent.classNames()
+					.firstOrNull { it.isNotBlank() && it.matches(Regex("[A-Za-z_-][A-Za-z0-9_-]*")) }
+				val childSel = if (!childClass.isNullOrBlank()) "$childTag.$childClass" else childTag
+				val selector = when {
+					parent.id().isNotBlank() && parent.id().matches(Regex("[A-Za-z_-][A-Za-z0-9_-]*")) ->
+						"#${parent.id()} > $childSel"
+					!parentClass.isNullOrBlank() ->
+						"${parent.tagName().lowercase()}.$parentClass > $childSel"
+					else -> childSel
+				}
+				val matchedCount = runCatching { doc.select(selector).size }.getOrDefault(0)
+				val specificityPenalty = if (selector.startsWith("#") || selector.contains(">")) 6 else 0
+				val score = valid.size.coerceAtMost(40) + specificityPenalty - if (matchedCount > valid.size * 3) 10 else 0
+				if (score > bestParentScore) {
+					bestParentScore = score
+					val firstA = valid.firstOrNull()?.let { el ->
+						el.takeIf { it.tagName() == "a" && it.hasAttr("href") } ?: el.selectFirst("a[href]")
+					}
+					val firstLink = firstA?.absUrl("href")?.takeIf { it.startsWith("http") }
+					bestCandidate = CardCandidate(
+						selector = selector,
+						titleSelector = "h2, h3, h4, .title, .name, a[title], img[alt], a",
+						urlSelector = "a[href]",
+						coverSelector = "img",
+						count = valid.size,
+						sampleSeriesUrl = firstLink,
+					)
+				}
+			}
+		}
+		return bestCandidate
 	}
 
 	private suspend fun detectPaginationTemplate(baseUrl: String, cardSelector: String): String {
@@ -416,9 +515,11 @@ public class UniversalSiteProfiler(
 			val lower = html.lowercase()
 			return lower.contains("cf-challenge") ||
 				lower.contains("cf-turnstile") ||
-				lower.contains("just a moment...") ||
+				lower.contains("just a moment") ||
 				lower.contains("attention required! | cloudflare") ||
-				lower.contains("checking your browser before accessing")
+				lower.contains("checking your browser") ||
+				lower.contains("enable javascript and cookies") ||
+				(lower.contains("enable javascript") && lower.length < 16_000)
 		}
 
 		/**

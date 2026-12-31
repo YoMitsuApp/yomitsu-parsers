@@ -161,17 +161,17 @@ internal class Manhuarm(context: MangaLoaderContext) :
 			return super.getPages(chapter)
 		}
 		val encodedChapter = URLEncoder.encode(fullUrl, "UTF-8")
-		return imgs.mapNotNull { img ->
+		return imgs.mapIndexedNotNull { idx, img ->
 			val rawSrc = runCatching { img.requireSrc() }.getOrNull()
 				?: img.attrAsAbsoluteUrlOrNull("src")
-				?: return@mapNotNull null
+				?: return@mapIndexedNotNull null
 			val absImg = if (rawSrc.startsWith("http")) rawSrc else rawSrc.toAbsoluteUrl(domain)
 			val fileName = absImg.substringBefore('?').substringBefore('#').substringAfterLast('/')
 			val pageUrlWithMeta = if (fileName.isNotEmpty()) {
 				val encFile = URLEncoder.encode(fileName, "UTF-8")
-				"$absImg#ym_ocr_ch=$encodedChapter&ym_ocr_p=$encFile"
+				"$absImg#ym_ocr_ch=$encodedChapter&ym_ocr_p=$encFile&ym_ocr_idx=$idx"
 			} else {
-				absImg
+				"$absImg#ym_ocr_ch=$encodedChapter&ym_ocr_idx=$idx"
 			}
 			MangaPage(
 				id = generateUid(absImg.toRelativeUrl(domain)),

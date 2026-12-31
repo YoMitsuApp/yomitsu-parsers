@@ -96,7 +96,7 @@ public object QidianChapterExtractor {
 			val title = doc.selectFirst("h1.title, h1.j_chapterName, .text-head h3, h1")?.text()?.trim()?.takeIf { it.isNotEmpty() }
 			val html = buildChapterHtml(title, domParagraphs, domVip, authorNote = null)
 			val totalChars = domParagraphs.sumOf { it.length }
-			val looksTruncated = !domVip && domParagraphs.size < 2 && totalChars < 120
+			val looksTruncated = !domVip && (domParagraphs.size < 4 || totalChars < 600)
 			return ParsedQidianChapter(
 				title = title,
 				paragraphs = domParagraphs,
@@ -183,7 +183,7 @@ public object QidianChapterExtractor {
 
 		val authorNote = chapterInfo.optString("authorSay").trim().takeIf { it.isNotEmpty() && it != "null" }
 		val totalChars = paragraphs.sumOf { it.length }
-		val looksTruncated = !isVipLocked && paragraphs.size < 2 && totalChars < 120
+		val looksTruncated = !isVipLocked && (paragraphs.size < 4 || totalChars < 600)
 		return ParsedQidianChapter(
 			title = title,
 			paragraphs = paragraphs,

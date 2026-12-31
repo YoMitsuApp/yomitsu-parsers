@@ -5,6 +5,9 @@ import io.github.yomitsuapp.parsers.MangaParser
 import io.github.yomitsuapp.parsers.ParsersBundle
 import io.github.yomitsuapp.parsers.model.Manga
 import io.github.yomitsuapp.parsers.model.ParserMangaSource
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.HttpUrl
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -30,6 +33,14 @@ public object ConfigurableSourceRegistryLoader {
 	private val byRepo = ConcurrentHashMap<String, List<ConfigurableParserMangaSource>>()
 	private val byName = ConcurrentHashMap<String, ConfigurableParserMangaSource>()
 	private val versionCounter = AtomicLong(0L)
+	private val _versionFlow = MutableStateFlow(0L)
+
+	/** Reactive stream emitting monotonic version updates whenever dynamic sources change. */
+	public val versionFlow: StateFlow<Long> = _versionFlow.asStateFlow()
+
+	private fun bumpVersion() {
+		_versionFlow.value = versionCounter.incrementAndGet()
+	}
 
 	init {
 		reloadBundled()
@@ -89,7 +100,7 @@ public object ConfigurableSourceRegistryLoader {
 		}
 		byRepo[repoKey] = accepted
 		rebuildIndex()
-		versionCounter.incrementAndGet()
+		bumpVersion()
 		return RegistryLoadResult(registered = accepted, rejected = rejected)
 	}
 
@@ -97,7 +108,7 @@ public object ConfigurableSourceRegistryLoader {
 		if (repoKey == BUNDLED_REPO_KEY && !removeBundled) return
 		if (byRepo.remove(repoKey) != null) {
 			rebuildIndex()
-			versionCounter.incrementAndGet()
+			bumpVersion()
 		}
 	}
 
@@ -112,13 +123,13 @@ public object ConfigurableSourceRegistryLoader {
 			byRepo[BUNDLED_REPO_KEY] = bundled
 		}
 		rebuildIndex()
-		versionCounter.incrementAndGet()
+		bumpVersion()
 	}
 
 	public fun clearAll() {
 		byRepo.clear()
 		byName.clear()
-		versionCounter.incrementAndGet()
+		bumpVersion()
 	}
 
 	public fun findSource(name: String): ConfigurableParserMangaSource? = byName[name.uppercase()]
