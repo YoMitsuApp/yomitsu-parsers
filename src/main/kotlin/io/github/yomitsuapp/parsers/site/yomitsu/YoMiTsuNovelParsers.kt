@@ -620,27 +620,29 @@ internal class QidianParser(context: MangaLoaderContext) :
 
 	override suspend fun getListPage(page: Int, order: SortOrder, filter: MangaListFilter): List<Manga> {
 		val url = buildListUrl(page, order, filter)
-		val doc = webClient.httpGet(url).parseHtml()
-		val data = parseSsrJson(doc)
-		if (data != null) {
-			val ssrBooks = parseSsrRecords(data)
-			if (ssrBooks.isNotEmpty()) return ssrBooks
-		}
-		val desktopBooks = parseDesktopCards(doc)
-		if (desktopBooks.isNotEmpty()) return desktopBooks
-		// Fallback to Qidian desktop category/rank if mobile SSR returned a JS stub (e.g. HTTP 202)
-		if (!domain.startsWith("www.") && filter.query.isNullOrBlank()) {
-			val catId = filter.tags.firstOrNull()?.key?.trim()?.takeIf { it.all(Char::isDigit) } ?: "21"
-			val pSeg = if (page > 1) "page$page/" else ""
-			val fallbackDoc = runCatching {
-				webClient.httpGet("https://www.qidian.com/all/chanId$catId/$pSeg").parseHtml()
-			}.getOrNull()
-			if (fallbackDoc != null) {
-				val fb = parseDesktopCards(fallbackDoc)
-				if (fb.isNotEmpty()) return fb
-			}
-		}
-		return parseCatalog(doc)
+		val catId = filter.tags.firstOrNull()?.key?.trim()?.takeIf { it.all(Char::isDigit) }
+		val primaryList = runCatching {
+			val doc = webClient.httpGet(url).parseHtml()
+			val data = parseSsrJson(doc)
+			when {
+				data != null -> parseSsrRecords(data).ifEmpty { parseDesktopCards(doc) }
+				else -> parseDesktopCards(doc)
+			}.ifEmpty { parseCatalog(doc) }
+		}.getOrDefault(emptyList())
+		if (primaryList.size >= 10) return primaryList
+		// Parallel multi-bot fan-out across public ranking/category/AJAX feeds (no captcha bypass).
+		val botUrls = QidianMultiBotCrawler.buildFeedUrls(
+			page = page,
+			catId = catId,
+			query = filter.query,
+			preferredDomain = domain,
+		)
+		val merged = QidianMultiBotCrawler.fetchCatalogParallel(
+			webClient = webClient,
+			urls = botUrls,
+			source = source,
+		)
+		return if (primaryList.isEmpty()) merged else (primaryList + merged).distinctBy { it.id }
 	}
 
 	private fun parseBookId(url: String): String? {
@@ -728,26 +730,12 @@ internal class QidianParser(context: MangaLoaderContext) :
 		val doc = webClient.httpGet(detailUrl).parseHtml()
 		val data = parseSsrJson(doc)
 		val catalogChapters = if (bookId != null) {
-			// 1. Mobile SSR catalog JSON payload
-			runCatching {
-				val catDoc = webClient.httpGet("https://$domain/book/$bookId/catalog/").parseHtml()
-				parseCatalogVolumes(parseSsrJson(catDoc), bookId).ifEmpty {
-					parseDesktopCatalogVolumes(catDoc, bookId)
-				}
-			}.getOrNull().orEmpty().ifEmpty {
-				// 2. Qidian JSON category AJAX API (complete multi-volume TOC)
-				runCatching {
-					val rawJson = webClient.httpGet("https://www.qidian.com/ajax/book/category?bookId=$bookId").use { it.body.string() }
-					val dataObj = org.json.JSONObject(rawJson).optJSONObject("data")
-					parseCatalogVolumes(dataObj, bookId)
-				}.getOrNull().orEmpty()
-			}.ifEmpty {
-				// 3. Desktop HTML catalog fallback
-				runCatching {
-					val deskCat = webClient.httpGet("https://www.qidian.com/book/$bookId/catalog/").parseHtml()
-					parseDesktopCatalogVolumes(deskCat, bookId)
-				}.getOrNull().orEmpty()
-			}
+			QidianMultiBotCrawler.fetchTocParallel(
+				webClient = webClient,
+				bookId = bookId,
+				preferredDomain = domain,
+				source = source,
+			)
 		} else {
 			emptyList()
 		}

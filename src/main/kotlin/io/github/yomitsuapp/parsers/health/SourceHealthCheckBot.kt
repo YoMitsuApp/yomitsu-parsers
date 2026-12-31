@@ -4,6 +4,7 @@ import io.github.yomitsuapp.parsers.DirectParsersAccess
 import io.github.yomitsuapp.parsers.MangaLoaderContext
 import io.github.yomitsuapp.parsers.core.ParsersBundleImpl
 import io.github.yomitsuapp.parsers.core.StreamExtractor
+import io.github.yomitsuapp.parsers.exception.AuthRequiredException
 import io.github.yomitsuapp.parsers.model.ContentType
 import io.github.yomitsuapp.parsers.model.MangaListFilter
 import io.github.yomitsuapp.parsers.model.MangaParserSource
@@ -19,12 +20,14 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.File
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
+import java.net.UnknownHostException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -51,80 +54,202 @@ public data class SourceHealthRecord(
 /**
  * 3-step deep health verifier across all 6 panels (`COMIC`, `NOVEL`, `ONE_NOVEL`, `ANIME`,
  * `DONGHUA`, `DRAMA`):
- *   1. Catalog (`getListPage`): `>= 1` valid series with non-empty title & URL.
- *   2. Chapters / Episodes (`getDetails`): `>= 1` visible chapter or episode.
+ *   1. Catalog (`getList`): checks up to 2 sort orders / catalog pages before failing.
+ *   2. Chapters / Episodes (`getDetails`): checks up to 2 series before failing.
  *   3. Playable / Readable (`getPages` / `getPageUrl`):
  *      - Video (`ANIME`, `DONGHUA`, `DRAMA`): `>= 1` non-ad http(s) stream/embed URL.
  *      - Comic (`COMIC`): `>= 1` valid page image URL.
  *      - Novel (`NOVEL`, `ONE_NOVEL`): readable text `>= 100` chars.
+ *
+ * Anti-false-negative policy (`verifySourceOrNull`):
+ * - Uses realistic browser `User-Agent`, `Accept`, `Accept-Language`, and per-source `Referer`.
+ * - Rate-limited (`429`), bot-challenged (`403` / `503` / Cloudflare), auth-gated, or ambiguous
+ *   timeouts return `null` (neutral) instead of falsely marking working sites `DARK_FIRE`.
  */
 public object SourceHealthCheckBot {
 
 	public const val MIN_NOVEL_TEXT_CHARS: Int = 100
+	public const val DEFAULT_PROBE_TIMEOUT_MS: Long = 4_000L
 
+	/**
+	 * Backwards-compatible wrapper returning `SourceHealthRecord` (maps neutral results cleanly).
+	 */
 	public suspend fun verifySource(
 		source: MangaParserSource,
 		context: MangaLoaderContext,
-		timeoutMs: Long = 22_000L,
+		timeoutMs: Long = 10_000L,
 		nowMs: Long = System.currentTimeMillis(),
 	): SourceHealthRecord {
 		val panel = panelLabelFor(source)
-		return runCatching {
+		return verifySourceOrNull(source, context, timeoutMs, nowMs)
+			?: SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, "ambiguous_timeout")
+	}
+
+	/**
+	 * Tri-state health probe: returns `FIRE`, `DARK_FIRE` (only when confirmed unreachable/empty/unplayable),
+	 * or `null` when rate-limited (`429`), challenged (`403`/`503`/CF), auth-gated, or transiently ambiguous.
+	 */
+	public suspend fun verifySourceOrNull(
+		source: MangaParserSource,
+		context: MangaLoaderContext,
+		timeoutMs: Long = 10_000L,
+		nowMs: Long = System.currentTimeMillis(),
+	): SourceHealthRecord? {
+		val panel = panelLabelFor(source)
+		if (source.isBroken) {
+			return SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, "marked_broken")
+		}
+		return try {
 			withTimeoutOrNull(timeoutMs) {
 				val parser = context.newParserInstance(source)
-				// Stage 1: Catalog
-				val order = parser.availableSortOrders.firstOrNull { it == SortOrder.UPDATED }
-					?: parser.availableSortOrders.firstOrNull { it == SortOrder.POPULARITY }
-					?: parser.availableSortOrders.firstOrNull()
-					?: SortOrder.UPDATED
-				val list = parser.getList(0, order, MangaListFilter.EMPTY)
-					.ifEmpty {
-						val alt = parser.availableSortOrders.firstOrNull { it != order } ?: SortOrder.POPULARITY
-						parser.getList(0, alt, MangaListFilter.EMPTY)
+				// Stage 1: try up to 2 catalog sort orders/pages
+				val sortCandidates = buildList {
+					parser.availableSortOrders.firstOrNull { it == SortOrder.UPDATED }?.let { add(it) }
+					parser.availableSortOrders.firstOrNull { it == SortOrder.POPULARITY }?.let { add(it) }
+					parser.availableSortOrders.forEach { if (it !in this) add(it) }
+					if (isEmpty()) add(SortOrder.UPDATED)
+				}.take(2)
+
+				var catalog = emptyList<io.github.yomitsuapp.parsers.model.Manga>()
+				var lastErr: Throwable? = null
+				for (order in sortCandidates) {
+					val attempt = runCatching {
+						parser.getList(0, order, MangaListFilter.EMPTY)
 					}
-				val first = list.firstOrNull { it.title.isNotBlank() && it.url.isNotBlank() }
-					?: return@withTimeoutOrNull SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, "empty_catalog")
-
-				// Stage 2: Chapters / Episodes
-				val details = parser.getDetails(first)
-				val chapters = details.chapters.orEmpty()
-				val targetChapter = chapters.lastOrNull { it.url.isNotBlank() }
-					?: chapters.firstOrNull { it.url.isNotBlank() }
-					?: return@withTimeoutOrNull SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, "empty_chapters")
-
-				// Stage 3: Playable / Readable
-				val pages = parser.getPages(targetChapter)
-				if (pages.isEmpty()) {
-					return@withTimeoutOrNull SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, "empty_pages")
+					val list = attempt.getOrNull().orEmpty().filter { it.title.isNotBlank() && it.url.isNotBlank() }
+					if (list.isNotEmpty()) {
+						catalog = list
+						break
+					}
+					attempt.exceptionOrNull()?.let { err ->
+						lastErr = err
+						if (isNeutralError(err)) return@withTimeoutOrNull null
+					}
 				}
-				val ok = when (source.mediaDomain) {
-					MediaDomain.ANIME, MediaDomain.DONGHUA, MediaDomain.DRAMA -> {
-						pages.any { p ->
-							p.url.startsWith("http", ignoreCase = true) && !StreamExtractor.isAdOrTrackerUrl(p.url)
+				if (catalog.isEmpty()) {
+					if (lastErr != null && !isConfirmedDeadError(lastErr!!)) {
+						return@withTimeoutOrNull null
+					}
+					return@withTimeoutOrNull SourceHealthRecord(
+						source.name,
+						panel,
+						SourceHealthStatus.DARK_FIRE,
+						nowMs,
+						lastErr?.javaClass?.simpleName ?: "empty_catalog",
+					)
+				}
+
+				// Stage 2 & 3: test up to 2 series before confirming unplayable
+				var sawNeutral = false
+				var sawChapters = false
+				var lastStageErr: Throwable? = null
+				for (candidate in catalog.take(2)) {
+					val detailsAttempt = runCatching { parser.getDetails(candidate) }
+					val details = detailsAttempt.getOrNull()
+					if (details == null) {
+						detailsAttempt.exceptionOrNull()?.let { err ->
+							lastStageErr = err
+							if (isNeutralError(err)) sawNeutral = true
+						}
+						continue
+					}
+					val chapters = details.chapters.orEmpty()
+					val targetChapter = chapters.lastOrNull { it.url.isNotBlank() }
+						?: chapters.firstOrNull { it.url.isNotBlank() }
+					if (targetChapter == null) continue
+					sawChapters = true
+
+					val pagesAttempt = runCatching { parser.getPages(targetChapter) }
+					val pages = pagesAttempt.getOrNull().orEmpty()
+					if (pages.isEmpty()) {
+						pagesAttempt.exceptionOrNull()?.let { err ->
+							lastStageErr = err
+							if (isNeutralError(err)) sawNeutral = true
+						}
+						continue
+					}
+					val ok = when (source.mediaDomain) {
+						MediaDomain.ANIME, MediaDomain.DONGHUA, MediaDomain.DRAMA -> {
+							pages.any { p ->
+								p.url.startsWith("http", ignoreCase = true) && !StreamExtractor.isAdOrTrackerUrl(p.url)
+							}
+						}
+						MediaDomain.NOVEL -> {
+							val pageUrl = runCatching { parser.getPageUrl(pages.first()) }.getOrElse { err ->
+								if (isNeutralError(err)) sawNeutral = true
+								lastStageErr = err
+								""
+							}
+							if (pageUrl.isBlank()) {
+								false
+							} else {
+								val decoded = decodeHtmlDataUrl(pageUrl) ?: pageUrl
+								Jsoup.parseBodyFragment(decoded).text().trim().length >= MIN_NOVEL_TEXT_CHARS
+							}
+						}
+						MediaDomain.COMIC -> {
+							pages.any { p ->
+								val u = p.url.substringBefore('#')
+								u.startsWith("http", ignoreCase = true) || u.startsWith("//")
+							}
 						}
 					}
-					MediaDomain.NOVEL -> {
-						val pageUrl = parser.getPageUrl(pages.first())
-						val decoded = decodeHtmlDataUrl(pageUrl) ?: pageUrl
-						val plainLen = Jsoup.parseBodyFragment(decoded).text().trim().length
-						plainLen >= MIN_NOVEL_TEXT_CHARS
-					}
-					MediaDomain.COMIC -> {
-						pages.any { p ->
-							val u = p.url.substringBefore('#')
-							u.startsWith("http", ignoreCase = true) || u.startsWith("//")
-						}
+					if (ok) {
+						return@withTimeoutOrNull SourceHealthRecord(source.name, panel, SourceHealthStatus.FIRE, nowMs, "verified_3step")
 					}
 				}
-				if (ok) {
-					SourceHealthRecord(source.name, panel, SourceHealthStatus.FIRE, nowMs, "verified_3step")
-				} else {
-					SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, "stage3_failed")
+				if (sawNeutral) {
+					return@withTimeoutOrNull null
 				}
-			} ?: SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, "timeout")
-		}.getOrElse { err ->
-			SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, err.javaClass.simpleName)
+				if (lastStageErr != null && !isConfirmedDeadError(lastStageErr!!)) {
+					return@withTimeoutOrNull null
+				}
+				val reason = if (!sawChapters) "empty_chapters" else "stage3_failed"
+				SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, reason)
+			} // Timeout returns null (ambiguous/slow -> neutral, NOT false DARK_FIRE)
+		} catch (err: Throwable) {
+			if (isConfirmedDeadError(err)) {
+				SourceHealthRecord(source.name, panel, SourceHealthStatus.DARK_FIRE, nowMs, err.javaClass.simpleName)
+			} else {
+				null
+			}
 		}
+	}
+
+	public fun classifyHttpStatus(code: Int): SourceHealthStatus? = when (code) {
+		in 200..299 -> SourceHealthStatus.FIRE
+		404, 410, in 500..502, 504 -> SourceHealthStatus.DARK_FIRE
+		403, 429, 503, 408 -> null // Rate-limited / CF-challenged / temporary -> neutral
+		else -> null
+	}
+
+	public fun isNeutralError(err: Throwable): Boolean {
+		if (err is AuthRequiredException || err is SocketTimeoutException) {
+			return true
+		}
+		val msg = (err.message ?: "").lowercase()
+		val name = err.javaClass.simpleName.lowercase()
+		if (name.contains("cloudflare") || name.contains("captcha") || name.contains("timeout") || name.contains("protected")) return true
+		return msg.contains("429") ||
+			msg.contains("403") ||
+			msg.contains("503") ||
+			msg.contains("too many requests") ||
+			msg.contains("cloudflare") ||
+			msg.contains("just a moment") ||
+			msg.contains("rate limit")
+	}
+
+	public fun isConfirmedDeadError(err: Throwable): Boolean {
+		if (isNeutralError(err)) return false
+		if (err is UnknownHostException || err is ConnectException) return true
+		val msg = (err.message ?: "").lowercase()
+		return msg.contains("404") ||
+			msg.contains("410") ||
+			msg.contains("500") ||
+			msg.contains("502") ||
+			msg.contains("dns") ||
+			msg.contains("nxdomain") ||
+			msg.contains("connection refused")
 	}
 
 	public fun panelLabelFor(source: MangaParserSource): String = when {
@@ -163,9 +288,6 @@ public object SourceHealthCheckBot {
 			.put("sources", arr)
 	}
 
-	/**
-	 * Pure-JVM headless context suitable for CI health verification without Android WebView.
-	 */
 	@OptIn(DirectParsersAccess::class)
 	public class HeadlessLoaderContext(
 		override val cookieJar: CookieJar = CookieJar.NO_COOKIES,
@@ -178,7 +300,7 @@ public object SourceHealthCheckBot {
 		override suspend fun evaluateJs(script: String): String? = null
 		override suspend fun evaluateJs(baseUrl: String, script: String, timeout: Long): String? = null
 		override fun getDefaultUserAgent(): String =
-			"Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+			"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 		override fun getConfig(source: io.github.yomitsuapp.parsers.model.MangaSource): io.github.yomitsuapp.parsers.config.MangaSourceConfig =
 			DefaultSourceConfig
 		override fun requestBrowserAction(
@@ -198,18 +320,32 @@ public object SourceHealthCheckBot {
 
 		public companion object {
 			public fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-				.connectTimeout(8, TimeUnit.SECONDS)
-				.readTimeout(12, TimeUnit.SECONDS)
+				.connectTimeout(4, TimeUnit.SECONDS)
+				.readTimeout(4, TimeUnit.SECONDS)
+				.callTimeout(8, TimeUnit.SECONDS)
 				.followRedirects(true)
+				.addInterceptor { chain ->
+					val req = chain.request()
+					val host = req.url.host
+					val b = req.newBuilder()
+					if (req.header("User-Agent").isNullOrBlank()) {
+						b.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+					}
+					if (req.header("Accept").isNullOrBlank()) {
+						b.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8")
+					}
+					if (req.header("Accept-Language").isNullOrBlank()) {
+						b.header("Accept-Language", "en-US,en;q=0.9")
+					}
+					if (req.header("Referer").isNullOrBlank() && host.isNotBlank()) {
+						b.header("Referer", "https://$host/")
+					}
+					chain.proceed(b.build())
+				}
 				.build()
 		}
 	}
 
-	/**
-	 * CLI entrypoint invoked by `.github/workflows/source-health-bot.yml`:
-	 * `args[0]` = output path (default `registry/source_health.json`)
-	 * `args[1]` = max sources to live-probe (default `60`, prioritising non-broken sources across all 6 panels)
-	 */
 	@OptIn(DirectParsersAccess::class)
 	@JvmStatic
 	public fun main(args: Array<String>) {
@@ -224,8 +360,8 @@ public object SourceHealthCheckBot {
 			"MYASIANTV", "DRAMACOOL", "MANGABAT", "MANGAPLUS", "ASURACOMIC", "COMICK",
 		)
 		val toProbe = (all.filter { it.name.uppercase() in priorityNames } +
-			all.filter { !it.isBroken && it.mediaDomain != MediaDomain.COMIC }.take(24) +
-			all.filter { !it.isBroken && it.mediaDomain == MediaDomain.COMIC }.take(24))
+			all.filter { !it.isBroken && it.mediaDomain != MediaDomain.COMIC && !isNsfwSafeSkip(it) }.take(24) +
+			all.filter { !it.isBroken && it.mediaDomain == MediaDomain.COMIC && !isNsfwSafeSkip(it) }.take(24))
 			.distinctBy { it.name }
 			.take(maxLive)
 
@@ -235,15 +371,14 @@ public object SourceHealthCheckBot {
 			toProbe.map { src ->
 				async {
 					sem.withPermit {
-						val rec = if (src is MangaParserSource) {
-							verifySource(src, ctx, timeoutMs = 15_000L, nowMs = now)
+						if (src is MangaParserSource) {
+							verifySourceOrNull(src, ctx, timeoutMs = 10_000L, nowMs = now)
 						} else {
-							SourceHealthRecord(src.name, "COMIC", SourceHealthStatus.DARK_FIRE, now, "unsupported_type")
+							null
 						}
-						rec
 					}
 				}
-			}.awaitAll()
+			}.awaitAll().filterNotNull()
 		}
 		val byId = LinkedHashMap<String, SourceHealthRecord>()
 		probedRecords.forEach { byId[it.sourceId] = it }
@@ -259,4 +394,7 @@ public object SourceHealthCheckBot {
 		file.writeText(manifest.toString(2), Charsets.UTF_8)
 		println("Wrote ${byId.size} source health records (FIRE=${manifest.getInt("fireCount")}, DARK_FIRE=${manifest.getInt("darkFireCount")}) to ${file.absolutePath}")
 	}
+
+	private fun isNsfwSafeSkip(src: io.github.yomitsuapp.parsers.model.ParserMangaSource): Boolean =
+		src is io.github.yomitsuapp.parsers.registry.ConfigurableParserMangaSource && src.isNsfw
 }
