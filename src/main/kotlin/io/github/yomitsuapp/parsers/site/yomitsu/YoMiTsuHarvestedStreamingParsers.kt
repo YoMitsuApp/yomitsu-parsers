@@ -108,7 +108,7 @@ internal abstract class WpWordPressSeriesParserBase(
 @MangaSourceParser("ANIMOTVSLASH", "AnimoTVSlash", "en", ContentType.ANIME)
 internal class AnimoTvSlashParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.ANIMOTVSLASH) {
-	override val configKeyDomain = ConfigKey.Domain("animotvslash.org")
+	override val configKeyDomain = ConfigKey.Domain("animotvslash.org", "aniwatchtv.ro")
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encQ(q)}"

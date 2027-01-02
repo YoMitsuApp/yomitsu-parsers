@@ -642,7 +642,7 @@ internal class QidianParser(context: MangaLoaderContext) :
 				}
 			}
 		}.getOrDefault(emptyList())
-		if (primaryList.size >= 10) return primaryList
+		if (primaryList.size >= 40) return primaryList
 		// Parallel multi-bot fan-out across public ranking/category/free/finish/AJAX feeds with dynamic pageNum (no captcha bypass).
 		val botUrls = QidianMultiBotCrawler.buildFeedUrls(
 			page = page,
@@ -655,7 +655,13 @@ internal class QidianParser(context: MangaLoaderContext) :
 			urls = botUrls,
 			source = source,
 		)
-		return if (primaryList.isEmpty()) merged else (primaryList + merged).distinctBy { it.id }
+		val combined = if (page > 1 && catId == null && filter.query.isNullOrBlank()) {
+			// Lead with rotated category pages on page > 1 so Kotatsu's endless scroll appends new books cleanly.
+			(merged + primaryList).distinctBy { it.id }
+		} else {
+			(primaryList + merged).distinctBy { it.id }
+		}
+		return combined
 	}
 
 	private fun parseBookId(url: String): String? {

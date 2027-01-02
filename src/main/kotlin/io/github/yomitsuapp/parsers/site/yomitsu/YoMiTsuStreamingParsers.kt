@@ -29,6 +29,13 @@ import io.github.yomitsuapp.parsers.util.parseHtml
 import io.github.yomitsuapp.parsers.util.parseJson
 import io.github.yomitsuapp.parsers.util.src
 import io.github.yomitsuapp.parsers.util.toAbsoluteUrl
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
@@ -293,26 +300,37 @@ internal abstract class YoMiTsuStreamingParserBase(
 		}
 
 		if (streams.isEmpty()) streams[absUrl] = StreamExtractor.formatHostLabel(absUrl)
-		// Unwrap direct .m3u8/.mp4 streams from up to 3 top embed iframes for native Media3 playback,
-		// inheriting the parent website's exact <option> label!
+		// Concurrently unwrap direct .m3u8/.mp4 streams from up to 8 embed iframes (Semaphore(4))
+		// so the fastest playable direct stream connects immediately without sequential stalling.
 		val directStreams = linkedMapOf<String, String>()
-		for ((candidate, label) in streams.entries.take(3)) {
-			if (StreamExtractor.isDirectMediaUrl(candidate)) {
-				directStreams[candidate] = label
-				continue
-			}
-			runCatching {
-				val embedHtml = webClient.httpGet(candidate).use { it.body.string() }
-				StreamExtractor.unwrapEmbedHtml(
-					html = embedHtml,
-					embedUrl = candidate,
-					parentLabel = label,
-					parentReferer = absUrl,
-				).firstOrNull()?.let { unwrapped ->
-					directStreams.putIfAbsent(unwrapped.url, unwrapped.label)
+		val candidates = streams.entries.take(8)
+		val probed = coroutineScope {
+			val sem = Semaphore(4)
+			candidates.map { (candidate, label) ->
+				async(Dispatchers.IO) {
+					if (StreamExtractor.isDirectMediaUrl(candidate)) {
+						candidate to label
+					} else {
+						sem.withPermit {
+							withTimeoutOrNull(4_500L) {
+								runCatching {
+									val embedHtml = webClient.httpGet(candidate).use { it.body.string() }
+									StreamExtractor.unwrapEmbedHtml(
+										html = embedHtml,
+										embedUrl = candidate,
+										parentLabel = label,
+										parentReferer = absUrl,
+									).firstOrNull()?.let { unwrapped ->
+										unwrapped.url to unwrapped.label
+									}
+								}.getOrNull()
+							}
+						}
+					}
 				}
-			}
+			}.awaitAll().filterNotNull()
 		}
+		probed.forEach { (url, label) -> directStreams.putIfAbsent(url, label) }
 		val out = mutableListOf<MangaPage>()
 		directStreams.forEach { (s, label) ->
 			out += MangaPage(id = generateUid(s), url = s, preview = label, source = source)
@@ -640,10 +658,26 @@ internal class DonghuaWorldParser(context: MangaLoaderContext) :
 	override suspend fun getDetails(manga: Manga): Manga {
 		val slug = manga.url.trimEnd('/').substringAfterLast('/')
 		val data = webClient.httpGet("https://$domain/api/series/$slug").parseJson().let { it.optJSONObject("data") ?: it }
-		val epArr = runCatching {
-			val epJson = webClient.httpGet("https://$domain/api/series/$slug/episodes?sort=asc&rangeStart=1&rangeEnd=500").parseJson()
-			epJson.optJSONArray("episodes") ?: epJson.optJSONArray("data")
-		}.getOrNull() ?: data.optJSONArray("episodes")
+		val collectedEps = mutableListOf<JSONObject>()
+		var rangeStart = 1
+		while (rangeStart <= 2500) {
+			val rangeEnd = rangeStart + 499
+			val batch = runCatching {
+				val epJson = webClient.httpGet("https://$domain/api/series/$slug/episodes?sort=asc&rangeStart=$rangeStart&rangeEnd=$rangeEnd").parseJson()
+				epJson.optJSONArray("episodes") ?: epJson.optJSONArray("data")
+			}.getOrNull() ?: break
+			if (batch.length() == 0) break
+			for (i in 0 until batch.length()) {
+				batch.optJSONObject(i)?.let(collectedEps::add)
+			}
+			if (batch.length() < 500) break
+			rangeStart += 500
+		}
+		val epArr = if (collectedEps.isNotEmpty()) {
+			JSONArray().also { arr -> collectedEps.forEach(arr::put) }
+		} else {
+			data.optJSONArray("episodes")
+		}
 		val chapters = if (epArr != null) {
 			(0 until epArr.length()).mapNotNull { i ->
 				val ep = epArr.optJSONObject(i) ?: return@mapNotNull null
@@ -826,7 +860,7 @@ internal class AniListAnimeParser(context: MangaLoaderContext) :
 @MangaSourceParser("HIANIME", "HiAnime", "en", ContentType.ANIME)
 internal class HiAnimeParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.HIANIME) {
-	override val configKeyDomain = ConfigKey.Domain("hianime.to", "hianimez.to", "hianime.sx", "hianime.bz")
+	override val configKeyDomain = ConfigKey.Domain("hianime.to", "aniwatchtv.ro", "hianimez.to", "hianime.sx", "hianime.bz")
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/search?keyword=${encodeQuery(q)}&page=$page"
@@ -1107,7 +1141,7 @@ internal class KissKhParser(context: MangaLoaderContext) :
 @MangaSourceParser("DRAMACOOL", "DramaCool", "en", ContentType.DRAMA)
 internal class DramaCoolParser(context: MangaLoaderContext) :
 	YoMiTsuStreamingParserBase(context, MangaParserSource.DRAMACOOL) {
-	override val configKeyDomain = ConfigKey.Domain("wxx.dramacool.com.tr", "dramacool.com.tr")
+	override val configKeyDomain = ConfigKey.Domain("dramacool.com.tr", "wxx.dramacool.com.tr")
 	override fun buildListUrl(page: Int, order: SortOrder, filter: MangaListFilter): String {
 		val q = filter.query?.trim()
 		if (!q.isNullOrEmpty()) return "https://$domain/page/$page/?s=${encodeQuery(q)}"

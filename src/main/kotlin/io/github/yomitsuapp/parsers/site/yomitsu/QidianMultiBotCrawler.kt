@@ -39,6 +39,10 @@ public object QidianMultiBotCrawler {
 	public const val DEFAULT_TIMEOUT_MS: Long = 4_000L
 	private const val MAX_CONCURRENT_BOTS: Int = 4
 
+	private val MALE_CATEGORY_IDS = listOf(
+		"21", "1", "2", "22", "4", "15", "6", "5", "7", "8", "9", "10", "12",
+	)
+
 	public fun buildFeedUrls(
 		page: Int,
 		catId: String?,
@@ -58,7 +62,9 @@ public object QidianMultiBotCrawler {
 			val mSuffix = if (p <= 1) "" else "?pageNum=$p"
 			return listOf(
 				"https://m.qidian.com/category/catid$catId/$mSuffix",
+				"https://m.qidian.com/majax/category/list?gender=male&catId=$catId&pageNum=$p",
 				"https://www.qidian.com/all/chanId$catId/$pSeg",
+				"https://www.qidian.com/all/page$p/",
 				"https://www.qidian.com/ajax/book/category?chanId=$catId&pageNum=$p",
 				"https://m.qidian.com/free/$mSuffix",
 				"https://m.qidian.com/finish/$mSuffix",
@@ -68,17 +74,39 @@ public object QidianMultiBotCrawler {
 		val mRankSuffix = if (p <= 1) "" else "?pageNum=$p"
 		val wRankSuffix = if (p <= 1) "" else "?page=$p"
 		val pSeg = if (p > 1) "page$p/" else ""
-		return listOf(
-			"https://$preferredDomain/rank/hotsales/$mRankSuffix",
-			"https://m.qidian.com/rank/readindex/$mRankSuffix",
-			"https://m.qidian.com/rank/newfans/$mRankSuffix",
-			"https://m.qidian.com/rank/update/$mRankSuffix",
-			"https://m.qidian.com/free/$mRankSuffix",
-			"https://m.qidian.com/finish/$mRankSuffix",
-			"https://www.qidian.com/rank/hotsales/$wRankSuffix",
-			"https://www.qidian.com/all/chanId21/$pSeg",
-			"https://www.qidian.com/ajax/book/category?chanId=21&pageNum=$p",
-		).distinct()
+		// Rotate across all 13 public Qidian categories as the user scrolls so page 2, 3, 4...
+		// always yield fresh, distinct series instead of repeating page 1's 20 SSR books.
+		val startIdx = ((p - 1) * 2) % MALE_CATEGORY_IDS.size
+		val catA = MALE_CATEGORY_IDS[startIdx]
+		val catB = MALE_CATEGORY_IDS[(startIdx + 1) % MALE_CATEGORY_IDS.size]
+		val urls = mutableListOf<String>()
+		if (p == 1) {
+			urls += "https://$preferredDomain/rank/hotsales/"
+			urls += "https://m.qidian.com/rank/readindex/"
+			urls += "https://m.qidian.com/rank/newfans/"
+			urls += "https://m.qidian.com/rank/update/"
+			urls += "https://m.qidian.com/category/catid$catA/"
+			urls += "https://m.qidian.com/category/catid$catB/"
+			urls += "https://m.qidian.com/free/"
+			urls += "https://m.qidian.com/finish/"
+			urls += "https://www.qidian.com/all/chanId21/"
+		} else {
+			urls += "https://m.qidian.com/category/catid$catA/"
+			urls += "https://m.qidian.com/category/catid$catB/"
+			urls += "https://m.qidian.com/category/catid$catA/$mRankSuffix"
+			urls += "https://m.qidian.com/majax/category/list?gender=male&catId=$catA&pageNum=$p"
+			urls += "https://$preferredDomain/rank/hotsales/$mRankSuffix"
+			urls += "https://m.qidian.com/rank/readindex/$mRankSuffix"
+			urls += "https://m.qidian.com/rank/newfans/$mRankSuffix"
+			urls += "https://m.qidian.com/free/$mRankSuffix"
+			urls += "https://m.qidian.com/finish/$mRankSuffix"
+			urls += "https://www.qidian.com/all/page$p/"
+			urls += "https://www.qidian.com/all/chanId21/$pSeg"
+			urls += "https://www.qidian.com/all/chanId$catA/$pSeg"
+			urls += "https://www.qidian.com/ajax/book/category?chanId=21&pageNum=$p"
+			urls += "https://www.qidian.com/rank/hotsales/$wRankSuffix"
+		}
+		return urls.distinct()
 	}
 
 	public suspend fun fetchCatalogParallel(
