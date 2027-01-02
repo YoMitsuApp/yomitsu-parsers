@@ -622,15 +622,28 @@ internal class QidianParser(context: MangaLoaderContext) :
 		val url = buildListUrl(page, order, filter)
 		val catId = filter.tags.firstOrNull()?.key?.trim()?.takeIf { it.all(Char::isDigit) }
 		val primaryList = runCatching {
-			val doc = webClient.httpGet(url).parseHtml()
-			val data = parseSsrJson(doc)
-			when {
-				data != null -> parseSsrRecords(data).ifEmpty { parseDesktopCards(doc) }
-				else -> parseDesktopCards(doc)
-			}.ifEmpty { parseCatalog(doc) }
+			val rawBody = webClient.httpGet(url).use { resp ->
+				if (!resp.isSuccessful || resp.code == 202 || resp.code == 403 || resp.code == 429) {
+					""
+				} else {
+					resp.body.string()
+				}
+			}
+			if (rawBody.isBlank() || QidianMultiBotCrawler.looksChallenged(rawBody)) {
+				emptyList()
+			} else {
+				QidianMultiBotCrawler.parseCatalogPayload(rawBody, url, source).ifEmpty {
+					val doc = org.jsoup.Jsoup.parse(rawBody, url)
+					val data = parseSsrJson(doc)
+					when {
+						data != null -> parseSsrRecords(data).ifEmpty { parseDesktopCards(doc) }
+						else -> parseDesktopCards(doc)
+					}.ifEmpty { parseCatalog(doc) }
+				}
+			}
 		}.getOrDefault(emptyList())
 		if (primaryList.size >= 10) return primaryList
-		// Parallel multi-bot fan-out across public ranking/category/AJAX feeds (no captcha bypass).
+		// Parallel multi-bot fan-out across public ranking/category/free/finish/AJAX feeds with dynamic pageNum (no captcha bypass).
 		val botUrls = QidianMultiBotCrawler.buildFeedUrls(
 			page = page,
 			catId = catId,
@@ -727,8 +740,9 @@ internal class QidianParser(context: MangaLoaderContext) :
 	override suspend fun getDetails(manga: Manga): Manga {
 		val bookId = parseBookId(manga.url)
 		val detailUrl = if (bookId != null) "https://$domain/book/$bookId/" else manga.url.toAbsoluteUrl(domain)
-		val doc = webClient.httpGet(detailUrl).parseHtml()
-		val data = parseSsrJson(doc)
+		// Fetch full multi-volume TOC in parallel across AJAX, majax, and catalog endpoints even if detail HTML is gated.
+		val doc = runCatching { webClient.httpGet(detailUrl).parseHtml() }.getOrNull()
+		val data = doc?.let { parseSsrJson(it) }
 		val catalogChapters = if (bookId != null) {
 			QidianMultiBotCrawler.fetchTocParallel(
 				webClient = webClient,
@@ -738,6 +752,9 @@ internal class QidianParser(context: MangaLoaderContext) :
 			)
 		} else {
 			emptyList()
+		}
+		if (doc == null) {
+			return if (catalogChapters.isNotEmpty()) manga.copy(chapters = catalogChapters) else manga
 		}
 		if (data != null) {
 			val book = data.optJSONObject("bookInfo")

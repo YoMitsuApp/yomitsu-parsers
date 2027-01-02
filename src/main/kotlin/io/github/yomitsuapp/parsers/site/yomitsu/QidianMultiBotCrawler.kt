@@ -55,22 +55,29 @@ public object QidianMultiBotCrawler {
 		}
 		if (!catId.isNullOrBlank() && catId.all(Char::isDigit)) {
 			val pSeg = if (p > 1) "page$p/" else ""
+			val mSuffix = if (p <= 1) "" else "?pageNum=$p"
 			return listOf(
-				if (p <= 1) "https://m.qidian.com/category/catid$catId/" else "https://m.qidian.com/category/catid$catId/?pageNum=$p",
+				"https://m.qidian.com/category/catid$catId/$mSuffix",
 				"https://www.qidian.com/all/chanId$catId/$pSeg",
 				"https://www.qidian.com/ajax/book/category?chanId=$catId&pageNum=$p",
-				"https://m.qidian.com/free/",
-			)
+				"https://m.qidian.com/free/$mSuffix",
+				"https://m.qidian.com/finish/$mSuffix",
+				"https://www.qidian.com/free/all/$pSeg",
+			).distinct()
 		}
 		val mRankSuffix = if (p <= 1) "" else "?pageNum=$p"
 		val wRankSuffix = if (p <= 1) "" else "?page=$p"
+		val pSeg = if (p > 1) "page$p/" else ""
 		return listOf(
 			"https://$preferredDomain/rank/hotsales/$mRankSuffix",
 			"https://m.qidian.com/rank/readindex/$mRankSuffix",
 			"https://m.qidian.com/rank/newfans/$mRankSuffix",
 			"https://m.qidian.com/rank/update/$mRankSuffix",
+			"https://m.qidian.com/free/$mRankSuffix",
+			"https://m.qidian.com/finish/$mRankSuffix",
 			"https://www.qidian.com/rank/hotsales/$wRankSuffix",
-			"https://www.qidian.com/all/chanId21/${if (p > 1) "page$p/" else ""}",
+			"https://www.qidian.com/all/chanId21/$pSeg",
+			"https://www.qidian.com/ajax/book/category?chanId=21&pageNum=$p",
 		).distinct()
 	}
 
@@ -120,6 +127,7 @@ public object QidianMultiBotCrawler {
 		val semaphore = Semaphore(MAX_CONCURRENT_BOTS)
 		val endpoints = listOf(
 			"https://www.qidian.com/ajax/book/category?bookId=$bookId",
+			"https://m.qidian.com/majax/book/category?bookId=$bookId",
 			"https://$preferredDomain/book/$bookId/catalog/",
 			"https://www.qidian.com/book/$bookId/catalog/",
 		).distinct()
@@ -182,7 +190,8 @@ public object QidianMultiBotCrawler {
 	): List<MangaChapter> {
 		val trimmed = rawBody.trim()
 		if (trimmed.startsWith("{")) {
-			val dataObj = runCatching { JSONObject(trimmed).optJSONObject("data") }.getOrNull()
+			val root = runCatching { JSONObject(trimmed) }.getOrNull()
+			val dataObj = root?.optJSONObject("data") ?: root
 			return parseCatalogVolumes(dataObj, bookId, source)
 		}
 		val doc = Jsoup.parse(rawBody)
@@ -307,9 +316,12 @@ public object QidianMultiBotCrawler {
 			val cs = vol.optJSONArray("cs") ?: continue
 			for (cIdx in 0 until cs.length()) {
 				val ch = cs.optJSONObject(cIdx) ?: continue
-				val cid = ch.opt("id")?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "0" } ?: continue
-				val rawTitle = ch.getStringOrNull("cN")?.trim()?.nullIfEmpty() ?: "Chapter ${runningNumber + 1}"
-				val isVip = ch.optInt("sS", 1) == 0
+				val cid = (ch.opt("id") ?: ch.opt("cid") ?: ch.opt("chapterId"))
+					?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "0" } ?: continue
+				val rawTitle = (ch.getStringOrNull("cN")
+					?: ch.getStringOrNull("chapterName")
+					?: ch.getStringOrNull("title"))?.trim()?.nullIfEmpty() ?: "Chapter ${runningNumber + 1}"
+				val isVip = ch.optInt("sS", 1) == 0 || ch.optBoolean("isVip", false)
 				val href = "/chapter/$bookId/$cid/"
 				runningNumber += 1
 				val parsedNum = Regex("第(\\d+)章").find(rawTitle)?.groupValues?.getOrNull(1)?.toFloatOrNull()
